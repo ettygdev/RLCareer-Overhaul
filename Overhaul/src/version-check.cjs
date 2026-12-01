@@ -9,7 +9,7 @@ function compareVersions(a, b) {
 }
 
 async function latestCareerRelease(fetcher = fetch, readPrivateRelease) {
-  const endpoint = 'https://api.github.com/repos/ettygdev/RL-Career-Modding/releases/latest';
+  const endpoint = 'https://api.github.com/repos/ettygdev/RLCareer-Overhaul/releases/latest';
   try {
     const response = await fetcher(endpoint, {
       headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'RLCareer-Overhaul' },
@@ -28,7 +28,7 @@ async function latestCareerRelease(fetcher = fetch, readPrivateRelease) {
 }
 
 async function installCareerUpdate(remote, installed, electron, window) {
-  const repo = 'ettygdev/RL-Career-Modding';
+  const repo = 'ettygdev/RLCareer-Overhaul';
   const name = 'RLCareer-Overhaul.exe';
   const fs = process.getBuiltinModule('fs');
   const path = process.getBuiltinModule('path');

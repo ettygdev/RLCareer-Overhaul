@@ -3,7 +3,7 @@
 function createLiquipediaCameraLookup(cacheFile, fs, fetcher = fetch, now = Date.now,
   wait = ms => new Promise(resolve => setTimeout(resolve, ms))) {
   const endpoint = 'https://liquipedia.net/rocketleague/api.php';
-  const agent = 'RLCareer-Overhaul/0.9.14 (https://github.com/ettygdev/RL-Career-Modding/issues; contact: ettygdev via GitHub)';
+  const agent = 'RLCareer-Overhaul/0.10.57 (https://github.com/ettygdev/RLCareer-Overhaul/issues; contact: ettygdev via GitHub)';
   const ranges = [[60, 110], [40, 200], [-45, 0], [100, 400], [0, 1], [1, 10], [1, 2]];
   const day = 24 * 60 * 60 * 1000;
   const key = name => name.trim().replace(/[ _]+/g, ' ').toLowerCase();

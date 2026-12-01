@@ -248,6 +248,8 @@ function installBroadcastResult(engine, curtain, injector, rcon, renderer, delay
         closeSeriesCommands.every((command, index) => command === commands[index])) {
       await pending.wait;
       if (pending.cancelled) return false;
+      if (await rcon.rlcSessionClose?.(() => send.call(this,
+        ['rcon_refresh_allowed', 'unreal_command "disconnect"'], ...args))) return true;
     }
     if (pending?.wait && !pending.payload.seriesOver && commands?.some?.(command => command === 'rlcareer_arm ' + pending.payload.fixtureId ||
         command === 'rlcareer_arm ' + pending.payload.fixtureId + ' spectate')) {

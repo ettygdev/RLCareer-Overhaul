@@ -19,9 +19,8 @@ const { spawn } = require('node:child_process');
 const { randomUUID, randomInt } = require('node:crypto');
 const { getAsset } = require('node:sea');
 
-const version = '0.10.2';
+const version = '0.10.57';
 /* INVENTORY_HOOKS */
-const supportedVersions = ['0.2.0-beta.33', '0.2.0-beta.34'];
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function evaluate(socket, expression) {
@@ -108,6 +107,7 @@ function installBundledBots(directory, restore = false) {
 
 async function main() {
   const args = process.argv.slice(2);
+  const sessionTest = !args.includes('--no-rl-session');
   if (args.includes('--steam-input-proxy')) return runSteamInputProxy();
   if (args.includes('--version')) {
     console.log('RLCareer Overhaul ' + version + ' · détection automatique');
@@ -161,7 +161,7 @@ async function main() {
     }
   }
   const badge = JSON.stringify('(' + installModBadge.toString() + ')(' + JSON.stringify(version) + ',' + JSON.stringify(compatible) + ',' + JSON.stringify(modifierVersion) + ')');
-  const renderer = JSON.stringify('(' + installInventoryUi.toString() + ')()');
+  const renderer = JSON.stringify('(' + installInventoryUi.toString() + ')(' + JSON.stringify(sessionTest) + ')' );
   const inventory = '(' + installInventoryEngine.toString() + ')';
   const titleCatalog = getAsset('inventoryTitles', 'utf8');
   const cameraBridge = '(' + installCameraBridge.toString() + ')';
@@ -216,14 +216,13 @@ async function main() {
   const injection = '(async () => {' +
     'const electron = process.mainModule?.require("electron");' +
     'if (!electron?.BrowserWindow) return "waiting-electron";' +
-    'if (!' + JSON.stringify(supportedVersions) + '.includes(electron.app.getVersion())) return "wrong-version:" + electron.app.getVersion();' +
     'const window = electron.BrowserWindow.getAllWindows().find(w => ' +
       '/^file:.*\\/resources\\/app\\.asar\\/renderer\\/index\\.html(?:[?#]|$)/i.test(w.webContents.getURL()));' +
     'if (!window) return "waiting-window";' +
     'if (!window.__rlcVersionLookup) {' +
       'window.__rlcVersionLookup = true;' +
       'void ' + releaseCheck + '(fetch,()=>new Promise((resolve,reject)=>{' +
-        'process.getBuiltinModule("child_process").execFile("gh",["release","view","--repo","ettygdev/RL-Career-Modding","--json","tagName"],' +
+        'process.getBuiltinModule("child_process").execFile("gh",["release","view","--repo","ettygdev/RLCareer-Overhaul","--json","tagName"],' +
         '{windowsHide:true,timeout:4500,maxBuffer:32768},(error,output)=>{' +
           'if(error){reject(error);return;}try{resolve(JSON.parse(output).tagName);}catch(e){reject(e);}' +
         '});' +
@@ -275,6 +274,11 @@ async function main() {
       'if(["cmd","cmd.exe","python","python.exe","rlbotserver.exe","powershell.exe"].includes(name))options={...options,windowsHide:true};' +
       'return spawn.call(this,options);}quiet.rlcSilent=true;cp.ChildProcess.prototype.spawn=quiet;}' +
     'officials?.holdNextGame(cp);' +
+    (sessionTest ? '(' + installCareerSession.toString() + ')(electron,window,fs,path,cp,find("setup/game-launch.js"),find("setup/rcon.js"),league,' +
+      JSON.stringify(Buffer.from(getAsset('careerSessionPlugin')).toString('base64')) + ',' +
+      JSON.stringify(Buffer.from(getAsset('careerTitleProbe')).toString('base64')) + ',' +
+      JSON.stringify(Buffer.from(getAsset('nativeTitlesPlugin')).toString('base64')) + ',' +
+      'find("boards/index.js"),find("setup/discover.js"),find("setup/curtain.js"));' : '') +
     recruitment + '(league,' + recruitmentRulesSource + ',' + attributeResearch + ',find("setup/player-bots.js"));' +
     setupGear + '(league,' + gearCatalog + ');' +
     'await window.webContents.executeJavaScript(' + careerSetup + ');' +
@@ -301,13 +305,13 @@ async function main() {
     'const file = ' + JSON.stringify(statusFile) + ';' +
     'const check = async () => {' +
       'let result; try { result = await ' + injection + '; } catch(error) { result = "integration-error:" + String(error?.message || error).slice(0, 240); }' +
-      'if ((' + JSON.stringify(readyStates) + '.includes(result) || result.startsWith("wrong-version:")) || Date.now() >= until) {' +
+      'if ((' + JSON.stringify(readyStates) + '.includes(result)) || Date.now() >= until) {' +
         'try { fs.writeFileSync(file, JSON.stringify(result), { flag: "wx" }); } catch {}' +
       '} else setTimeout(check, 250).unref();' +
     '}; setTimeout(check, 0).unref(); return "armed";' +
     '})()';
   const child = spawn(executable, compatible ? [hub] : ['--inspect=127.0.0.1:' + port], {
-    cwd: path.dirname(executable), env: { ...process.env, RLC_INVENTORY_LAUNCH_TOKEN: nonce, ...(compatible ? { BTIER_PORT: String(port) } : {}) },
+    cwd: path.dirname(executable), env: { ...process.env, RLC_SESSION_TEST: sessionTest ? '1' : '0', RLC_INVENTORY_LAUNCH_TOKEN: nonce, ...(compatible ? { BTIER_PORT: String(port) } : {}) },
     stdio: 'ignore', detached: true, windowsHide: true
   });
   await new Promise((resolve, reject) => {
@@ -338,10 +342,8 @@ async function main() {
           }
           await sleep(250);
         }
-        if (status.startsWith('wrong-version:')) break;
         if (!readyStates.includes(status)) break;
       }
-      if (status.startsWith('wrong-version:')) break;
       if (readyStates.includes(status)) {
         console.log('RLCareer Overhaul chargé. Le badge de version est affiché dans le Hub.');
         return;

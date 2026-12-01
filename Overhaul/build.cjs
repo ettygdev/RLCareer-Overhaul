@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { installInventoryEngine } = require('./src/inventory.cjs');
+const { installCareerSession } = require('./src/career-session.cjs');
 const { installInventoryUi } = require('./src/inventory-ui.cjs');
 const { createThumbnailLoader } = require('./src/thumbnails.cjs');
 const { installCameraBridge } = require('./src/camera-bridge.cjs');
@@ -41,7 +42,7 @@ fs.mkdirSync('bin', { recursive: true });
 fs.mkdirSync('.build', { recursive: true });
 const main = path.resolve('.build/launcher.cjs');
 const source = fs.readFileSync('src/launcher.cjs', 'utf8');
-const hooks = [installModBadge, installInventoryEngine, installInventoryUi, createThumbnailLoader, installCameraBridge, createLiquipediaCameraLookup, installPostmatchFrame, installBroadcastResult, showBroadcastResult, installCareerExtras, installCareerSetup, installCoaches, installCoachesUi, installWorldStaff, installWorldStaffUi, coachAudience, coachArchiveKey, installCoachSocial, installComposure, installComposureUi, steamInputRequestFile, requestSteamProxy, runSteamInputProxy, compareVersions, latestCareerRelease, modifierFileVersion, showVersionNotice, installCareerUpdate, installQuickChat, installQuickChatUi, matchOfficialsRules, installMatchOfficials, installMatchOfficialsUi, recruitmentRules, installRecruitment, installRecruitmentUi]
+const hooks = [installCareerSession, installModBadge, installInventoryEngine, installInventoryUi, createThumbnailLoader, installCameraBridge, createLiquipediaCameraLookup, installPostmatchFrame, installBroadcastResult, showBroadcastResult, installCareerExtras, installCareerSetup, installCoaches, installCoachesUi, installWorldStaff, installWorldStaffUi, coachAudience, coachArchiveKey, installCoachSocial, installComposure, installComposureUi, steamInputRequestFile, requestSteamProxy, runSteamInputProxy, compareVersions, latestCareerRelease, modifierFileVersion, showVersionNotice, installCareerUpdate, installQuickChat, installQuickChatUi, matchOfficialsRules, installMatchOfficials, installMatchOfficialsUi, recruitmentRules, installRecruitment, installRecruitmentUi]
   .concat(setupGearCatalog,installSetupGear,installSetupGearUi,installRatingDials,installWorldAttributes,installWorldAttributeUi)
   .map(fn => fn.toString()).join('\n');
 fs.writeFileSync(main, source.replace('/* INVENTORY_HOOKS */', () => 'const quickChatCatalog = ' + JSON.stringify(quickChatCatalog) + ';\n' + hooks));
@@ -71,6 +72,9 @@ const assets = {
   botStyle: path.resolve('src/rlc_bot_style.py'),
   advancedMoves: path.resolve('src/rlc_advanced_moves.py'),
   quickChat: path.resolve('src/rlc_quick_chat.py'),
+  careerTitleProbe: path.resolve('bin/rlctitleprobe.dll'),
+  careerSessionPlugin: path.resolve('bin/rlccareersession.dll'),
+  nativeTitlesPlugin: path.resolve('bin/rlcnativetitles.dll'),
   cameraPlugin: path.resolve('bin/rlcareercameras.dll'),
   ...(fs.existsSync('assets/rl-music-background.wav') ? { intermissionMusic: path.resolve('assets/rl-music-background.wav') } : {}),
   ...(fs.existsSync('assets/timeout-background.wav') ? { timeoutMusic: path.resolve('assets/timeout-background.wav') } : {})

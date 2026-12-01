@@ -1,54 +1,57 @@
 # RLCareer Overhaul
 
-RLCareer Overhaul is Ettyg99’s Windows mod for **RL Career Hub**. Manage club staff and player development, outfit your team, and play or watch career series with a broadcast presentation and updated bot gameplay.
+RLCareer Overhaul is Ettyg99’s Windows mod for **RL Career Hub**. Build a club, manage player development and play or watch career series in Rocket League with custom bots, broadcast overlays and an offline career garage.
 
-[Download v0.10.2](https://github.com/ettygdev/RLCareer-Overhaul/releases/tag/v0.10.2) · [Full changelog](docs/releases/v0.10.2.md) · [Hub tour and full BO7](https://youtu.be/x7Wgc_EX07s) · [Source and build guide](Overhaul/) · [MIT License](LICENSE)
+[Download v0.10.57](https://github.com/ettygdev/RLCareer-Overhaul/releases/tag/v0.10.57) · [Changelog](docs/releases/v0.10.57.md) · [Hub tour and full BO7](https://youtu.be/x7Wgc_EX07s) · [Source and build guide](Overhaul/) · [Report an issue](https://github.com/ettygdev/RLCareer-Overhaul/issues)
 
-## Install and launch
+> **Career mode support.** Overhaul was designed and tested in **Manager Career**. **None of its features have been tested in Player Career**, and compatibility with that mode is not guaranteed. Please report any issues you encounter.
+>
+> **Case opening is a work in progress.** This release contains experimental career crate integration. Full case opening is planned for the next update.
 
-1. Complete the Rocket League, BakkesMod and RLBot setup in RL Career Hub.
-2. Close the Hub and download **RLCareer-Overhaul.exe** from Releases.
-3. Place it beside **RL Career Hub.exe** and replace any older copy with the same name. Launch **RLCareer-Overhaul.exe**. The executable includes the match integration.
-4. Check for **Overhaul v0.10.2** in the Hub. Restart Rocket League if it was already running when you updated the mod.
+## Install on Windows
 
-The launcher supports **Windows x64** and Hub **0.2.0-beta.33** and **0.2.0-beta.34**. The beta.34 startup and Quick Chat hook installation were verified locally. Career and match behavior on beta.34 still needs in-game validation. The launcher can detect FilstaNet Modifier beside the Hub and show its installed version in a shared badge. Modifier **0.11.5** is a previously validated compatibility target.
+1. Set up Rocket League, BakkesMod and RLBot in RL Career Hub.
+2. Close the Hub and Rocket League. Download **RLCareer-Overhaul.exe**, the only release asset.
+3. Put it beside **RL Career Hub.exe** and replace the previous Overhaul launcher if present. Start the Hub through **RLCareer-Overhaul.exe**. No separate add-on is required.
+4. Check for **Overhaul v0.10.57** in the Hub and load your Manager Career save.
 
-Existing careers receive the new player data when loaded. The launcher keeps a fixed filename, so shortcuts that point to it can be reused. Epic players using a non-Steam shortcut can configure the Steam Input proxy in **Settings → RLCareer Overhaul**.
+The current release was developed against Hub **0.2.0-beta.35 and beta.36**, with the latest local match tests on beta.36. The launcher detects Hub builds at startup. Future Hub or Rocket League updates may change compatibility. When a compatible FilstaNet Modifier is already installed beside the Hub, the launcher can show it in the combined version badge. Epic players can configure the optional Steam Input proxy in **Settings → RLCareer Overhaul**.
+
+## Rocket League session and cosmetics
+
+- **Persistent game session.** Use **Start Rocket League** in the Hub to launch the offline game menu. Switch between the Hub and Rocket League while the game stays open. Play another fixture, even after simulating a series, using that fixture’s own opponents and bot lineup. Match cancellation and series completion can return to the game menu.
+- **Career garage and inventory.** Buy cosmetics with club funds, manage presets, choose paints and set car colors. During the offline Hub session, compatible career items can appear in the native Rocket League garage. Career presets are prepared before the match arena loads.
+- **Titles.** Equip titles in the career, including supported tournament and RLCS awards. Existing game titles can use their native entries when available. Future RLCS seasons and repeat World Champion awards are part of the career catalogue.
+- **Reward Items preview.** Career case previews, the local reward flow and the reveal presentation are experimental. The full opening experience is planned for the next update. Career items, titles and test rewards are scoped to the offline career save.
 
 ## Club management
 
 | Feature | What you can do |
 | --- | --- |
-| Player ratings | See Overall, Composure, Attack, Defense, Mechanics, Passing, Bumps, Game Sense, Ball Control and Communication. Overall is calculated from the eight attributes. |
-| Scouting | Hire and manage up to three scouts independently of transfer windows. Assign reports to reveal external ratings. Scout ability affects precision, turnaround and potential assessment. |
-| Coaching | Search and sign coaches during transfer windows. Coaches influence training and Composure and can propose timeouts. Coach profiles can have a bio, followers and posts in the Hub’s social world. |
-| Training | Open a player’s training card and choose up to three technical exercises per week. Each targets a specific attribute and uses the Hub’s progression curve. Mental training develops Composure separately. |
-| Equipment | Spend club funds on controllers, monitors, PCs, headsets and peripherals per player. Browse brands and compare models by rating. Equipment quality can affect player performance. |
-| Facilities | Evaluate the facility’s Wi-Fi reliability and choose a paid monthly connection plan. Connection reliability affects the risk of incidents in online matches. |
+| Player ratings | See Overall and Composure alongside Attack, Defense, Mechanics, Passing, Bumps, Game Sense, Ball Control and Communication. Overall is derived from the eight attributes. |
+| Scouting | Hire up to three scouts outside player transfer windows. Assign reports to reveal external ratings. Scout skill affects the accuracy and speed of reports and the evaluation of potential. |
+| Coaching | Search for and sign coaches. Coaching contributes to training and Composure. Coaches can suggest tactical timeouts. Profiles can have a bio, followers and posts in the Hub. |
+| Training | Open a player card and plan up to three technical exercises per week. Each exercise targets individual attributes using the Hub’s progression curve. Mental training develops Composure separately. |
+| Equipment | Compare controllers, monitors, PCs, headsets and other peripherals by brand and rating. Buy and assign equipment per player through the club budget. Equipment can affect player performance. |
+| Facilities | Compare headquarters and Wi-Fi plans. Connection reliability affects the risk of technical incidents in online career events. |
 | World Editor | Create players with individual attributes and Composure, and add custom coaches. |
-
-## Inventory and titles
-
-Buy game cosmetics with club funds, browse owned items, and equip compatible painted variants. Set custom car colors and enable them per preset through the included BakkesMod integration. Select an owned player title or use titles awarded through career results. The catalogue covers future RLCS seasons and repeat World Champions. Item previews use cached thumbnails when available.
 
 ## Playing and watching matches
 
-- **Broadcast presentation.** A compact scoreboard for played matches. The spectator layout adds team crests, event and stage details, series wins, overtime, player boosts, event pictograms and a tracked-player stats panel. Pro camera settings apply where a profile is available.
-- **Intermissions.** See the score, overtime duration, MVP and player stats after a game, including the series finale. The intermission includes music and a countdown, and can cover loading between games.
-- **Match officials.** Request a tactical timeout in eligible series. Coaches can propose one for your confirmation, and opponents can call their own. Online technical pauses can lead to a resumption, a kickoff or a restart. Timeouts and technical pauses have their own presentation.
-- **Team Quick Chat.** Configure preset messages on the D-pad, disable individual categories or turn the feature off. Bots can respond to team calls and announce plays, including kickoffs, challenges, rotations, defensive coverage and bumps.
-- **Bot play.** Career bots retain their native policies and use additional logic for kickoff roles, first touches, carries, ground and wall setups, passes, redirects, double taps, flip resets, ceiling plays and recoveries. Performance varies with player attributes, Composure, pressure, fatigue and equipment. Mechanical execution and frequency vary by situation.
-- **Simulated fixtures.** Career simulation accounts for player attributes and club effects, including staff, equipment and facilities where applicable.
-- **Replays.** The match integration can capture the native save request for export at match end. F9 remains available as a fallback. Native export can depend on the Rocket League build.
+- **Bot behavior.** The mod adds context-sensitive kickoff roles, first touches, carries, wall and ground setups, passes, redirects, flip resets, double taps, ceiling plays and recoveries to the Hub bots. Attributes, Composure, pressure, fatigue and equipment can affect behavior. Execution and frequency vary by situation.
+- **Broadcast presentation.** Play with a compact match HUD or spectate with event details, series scores, boost indicators and player tracking. Use pro camera settings where a profile is available. Postgame panels show the score, MVP and player stats. Intermissions can cover loading between games.
+- **Match officials.** Request tactical timeouts in eligible series and respond to coach suggestions. Opponents can call timeouts, and online career incidents can lead to technical pauses, restarts or different resumption options.
+- **Quick Chat.** Use configurable D-pad categories for orders, requests and team communication. Disable categories individually or disable Quick Chat entirely. Bots can respond to supported calls and announce their own actions.
+- **Simulation and replays.** Simulated matches can reflect career factors such as attributes, staff, equipment and facilities. The match integration supports replay export from Rocket League’s save request where supported. F9 is available as a fallback.
 
-## Settings, updates and support
+## Settings, updates and reports
 
-Settings has a dedicated Overhaul section. The Hub’s main menu includes an expandable changelog. The launcher checks GitHub for updates and can install a newer release when you approve it. Restart the Hub from its own executable to use the base UI. Run Overhaul with `--restore-bot-hooks` to restore the native RLBot hooks as well.
+The Hub has a dedicated **RLCareer Overhaul** settings section and an expandable changelog on its home screen. The launcher checks GitHub for updates and offers to install the new executable after you approve it. To use the base Hub interface, launch **RL Career Hub.exe** directly. To restore the Hub’s RLBot hooks too, close the Hub and run Overhaul with `--restore-bot-hooks`.
 
-For a bug report, include the Hub, Overhaul and Modifier versions, and whether the match was played or spectated. A replay or screenshot helps identify the issue.
+Please [report bugs on GitHub](https://github.com/ettygdev/RLCareer-Overhaul/issues). Include your Hub and Overhaul versions, whether Modifier is installed, which career mode you’re using and the steps to reproduce the issue. For match issues, tell us whether the fixture was played, spectated or simulated. A screenshot, replay or relevant log excerpt helps.
 
 ## Source, credit and maintenance
 
-The [Overhaul source](Overhaul/) includes the launcher, Hub integration, overlay plugin, bot logic, build scripts and tests. The release tag identifies the source snapshot. Experimental PPO training and its checkpoints are outside the released career mod.
+The [source and build guide](Overhaul/) covers the launcher, Hub integration, BakkesMod plugins, RLBot behavior and tests. The release tag identifies the source snapshot. Experimental PPO training and model checkpoints are maintained separately.
 
-**Ettyg99** maintains RLCareer Overhaul. Updates will continue to include fixes, balance changes and new features as they are ready. You can use, edit and republish the original source under the [MIT License](LICENSE), provided you retain Ettyg99’s copyright credit and the license notice. Third-party components and media retain their own terms. See the [third-party notices](Overhaul/THIRD-PARTY.md).
+**Ettyg99** maintains Overhaul and plans to continue releasing fixes and new features. You can edit and republish the original source under the [MIT License](LICENSE) as long as you keep Ettyg99’s copyright credit and the license notice. External projects and media retain their own terms. See the [third-party notices](Overhaul/THIRD-PARTY.md).

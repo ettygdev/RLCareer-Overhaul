@@ -229,14 +229,14 @@ function installCareerSetup(launcherPath, modVersion) {
       .rlc-changelog-grid p{margin:0;color:var(--text-dim)}
     `;
     const groups = [
-      [tr('Bots and matches','Bots et matchs'), tr('Improved aerial contacts, passes, resets, recoveries and demo avoidance. Configurable Quick Chat with four categories.', 'Interceptions, passes, resets, recoveries et esquives de démo affinés. Quatre catégories de Quick Chat configurables.')],
-      [tr('Career and simulation','Carrière et simulation'), tr('Eight individual attributes, training plans, equipment, fatigue and composure effects.', 'Huit attributs, plans d’entraînement et effets du matériel, de la fatigue et du sang-froid.')],
-      [tr('Equipment and inventory','Matériel et inventaire'), tr('Equipment by brand, additional item images and multiple world champion titles.', 'Matériel par marque, nouvelles miniatures et titres de champions du monde multiples.')],
-      [tr('Settings and replays','Paramètres et replays'), tr('Reorganized Settings, verified launcher updates and replay export from the Rocket League save request or F9.', 'Paramètres réorganisés, mises à jour vérifiées et export de replay via Rocket League ou F9.')]
+      [tr('Rocket League session','Session Rocket League'), tr('Start Rocket League from the Hub, switch between both windows and play new fixtures without restarting the game after a simulation.', 'Lancez Rocket League depuis le Hub, basculez entre les fenêtres et jouez une nouvelle rencontre sans redémarrer le jeu après une simulation.')],
+      [tr('Garage and titles','Garage et titres'), tr('Career cosmetics and titles appear in the Rocket League garage and profile during the offline Hub session. Match presets are prepared before the arena loads.', 'Les objets et titres de carrière apparaissent dans le garage et le profil de Rocket League pendant la session hors ligne du Hub. Le preset de match est préparé avant le chargement de l’arène.')],
+      [tr('Case opening','Ouverture de caisses'), tr('The career Reward Items preview is a work in progress. Full case opening is planned for the next update.', 'L’aperçu des caisses de carrière dans Reward Items est en cours de développement. L’ouverture complète est prévue pour la prochaine mise à jour.')],
+      [tr('Career compatibility','Compatibilité carrière'), tr('Designed for Manager Career. Player Career has not been tested and compatibility is not guaranteed.', 'Conçu pour la carrière Manager. Le mode Player Career n’a pas été testé et sa compatibilité n’est pas garantie.')]
     ];
     const changelog = () => '<details class="rlc-changelog"><summary><strong class="rlc-changelog-label">' +
         'Changelog</strong><small>v' + String(modVersion || '') + '</small></summary>' +
-        '<div class="rlc-changelog-body"><p>' + tr('Changes since public v0.9.14.', 'Nouveautés depuis la version publique v0.9.14.') +
+        '<div class="rlc-changelog-body"><p>' + tr('Changes since public v0.10.2.', 'Nouveautés depuis la version publique v0.10.2.') +
         '</p><div class="rlc-changelog-grid">' + groups.map(([title,body]) =>
           '<section><strong class="rlc-changelog-subtitle" role="heading" aria-level="3">'+title+'</strong><p>'+body+'</p></section>').join('')+'</div></div></details>';
     function mountChangelog() {

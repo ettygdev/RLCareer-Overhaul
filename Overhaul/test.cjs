@@ -32,15 +32,23 @@ const locker = {
   SLOTS: order,
   SLOT_BY_KEY: Object.fromEntries(order.map(value => [value.key, value])),
   itemIn: (list, id) => samples[list]?.find(row => row[0] === id),
+  items: () => samples,
   ...codec
 };
-const titles = { choices: () => [{ key: 'earned', display: 'Champion', year: 2026 }] };
+let testAwards = [];
+const titles = { choices: () => [{ key: 'earned', display: 'Champion', year: 2026 }, ...testAwards] };
 const writes = new Map();
 const directory = path.resolve('fixture/data/rlcareermode');
 const file = path.join(directory, 'locker.txt');
 let bodyId = 4284;
+let tournamentDefinitions = '';
+let containerDefinitions = '';
+let containerLoot = '';
 const fs = {
-  readFileSync: candidate => candidate.endsWith('my_body.txt') ? String(bodyId) : '',
+  readFileSync: candidate => candidate.endsWith('my_body.txt') ? String(bodyId) :
+    candidate.endsWith('overhaul-tournament-titles.tsv') ? tournamentDefinitions :
+      candidate.endsWith('overhaul-case-catalog.tsv') ? containerDefinitions :
+        candidate.endsWith('overhaul-case-loot.tsv') ? containerLoot : '',
   writeFileSync: (candidate, value) => writes.set(candidate, value)
 };
 const rcon = { send: commands => commands };
@@ -73,6 +81,10 @@ assert.equal(state.rlcInventory.titles.length, 22);
 assert.equal(act('equip', { slot: 'boost', id: 32 }).ok, false);
 assert.equal(act('buy', { slot: 'boost', id: 32 }).ok, true);
 assert.equal(act('buy', { slot: 'boost', id: 32 }).ok, true);
+assert.equal(act('favorite', { slot: 'boost', id: 32, enabled: true }).ok, true);
+assert.equal(act('favorite', { slot: 'boost', id: 10, enabled: true }).ok, false);
+assert.equal(JSON.parse(JSON.stringify(state)).rlcInventory.favorites['boost:32'], true);
+assert.deepEqual(state.rlcInventory.purchaseReceipts.map(receipt => receipt.product), [32]);
 assert.equal(act('buy', { slot: 'decal', id: 4382 }).ok, false);
 assert.equal(state.teams[0].budget, 100);
 assert.equal(state.ledger.length, 1);
@@ -100,7 +112,25 @@ assert.equal(act('colors', { side: 'blue', primary: 'bad', secondary: '#000000' 
 assert.equal(act('preset', { index: 1 }).ok, true);
 assert.deepEqual(state.rlcInventory.presets[1].items, {});
 assert.equal(act('preset', { index: 0 }).ok, true);
+const originalTrainingSession = process.env.RLC_SESSION_TEST;
+const originalTrainingAppData = process.env.APPDATA;
+process.env.RLC_SESSION_TEST = '1';
+process.env.APPDATA ||= directory;
+assert.equal(act('open').ok, true);
+const trainingLook = locker.decode(state.rlcInventory.trainingLook);
+assert.deepEqual(trainingLook.blue.colors, { primary: [18, 52, 86], secondary: [254, 220, 186] });
+if (process.argv[2]) assert.equal(trainingLook.blue.items[3].id, 32);
+assert.equal(act('preset', { index: 1 }).ok, true);
+assert.equal(state.rlcInventory.trainingLook, '');
+assert.equal(act('preset', { index: 0 }).ok, true);
+if (originalTrainingSession === undefined) delete process.env.RLC_SESSION_TEST;
+else process.env.RLC_SESSION_TEST = originalTrainingSession;
+if (originalTrainingAppData === undefined) delete process.env.APPDATA;
+else process.env.APPDATA = originalTrainingAppData;
 
+
+// Earlier saves omit the native Hub locker property until it is configured.
+delete state.locker;
 engine.sideLineup(state, fixture);
 assert.deepEqual(engine.matchTitleLines(state, []), ['native', '@you\tS35_SuperSonic_Legend\t']);
 assert.equal(act('title', { key: 'id:AutoTour_23_SuperSonicLegend_1' }).ok, false);
@@ -108,6 +138,162 @@ state.rlcInventory.presets[1].title = 'id:AutoTour_23_SuperSonicLegend_2';
 act('open');
 assert.equal(state.rlcInventory.presets[1].title, null);
 assert.equal(state.rlcInventory.titles.some(title => title.key.includes('AutoTour_')), false);
+testAwards = [
+  { key: 'id:AutoTour_23_SuperSonicLegend_1', id: 'AutoTour_23_SuperSonicLegend_1',
+    display: 'Season 23 Tournament Winner', kind: 'tournament_champion' },
+  { key: 'worlds-2026', id: 'RLCS_2026_World_Champion', display: '2026 World Champion',
+    kind: 'worlds_champion', year: 2026 },
+  { key: 'worlds-2028', id: 'RLCS_2028_World_Champion', display: '2028 World Champion',
+    kind: 'worlds_champion', year: 2028 },
+];
+assert.equal(act('open').ok, true);
+assert.equal(act('title', { key: testAwards[0].key }).ok, true);
+assert.equal(state.rlcInventory.titles.find(title => title.key === 'worlds-2026').nativeId, 'RLCS_2026_World_Champion');
+const doubleChampion = state.rlcInventory.titles.find(title => title.key === 'rlc:worlds:2');
+assert.equal(doubleChampion.nativeId, '');
+assert.deepEqual([doubleChampion.color, doubleChampion.glow], titleCatalog.styles.RLCS_2026_World_Champion);
+assert.equal(state.rlcInventory.titles.find(title => title.key === 'worlds-2028').glow, doubleChampion.glow);
+const originalSessionFlag = process.env.RLC_SESSION_TEST;
+const originalContainerAppData = process.env.APPDATA;
+process.env.RLC_SESSION_TEST = '1';
+process.env.APPDATA ||= directory;
+containerDefinitions = '104\tRare Drop\n104\tRare Drop\n133\tGolden Gift\n2487\tAccelerator\n2731\tCrate - Spring Fever (Unlocked)\n60001\tAccolade XXV\ninvalid\tIgnore\n0\tIgnore';
+assert.equal(act('open').ok, true);
+assert.deepEqual(state.rlcInventory.testContainers, [
+  { id: 133, label: 'Golden Gift', quantity: 1 }, { id: 104, label: 'Rare Drop', quantity: 1 },
+]);
+containerDefinitions = '';
+assert.equal(act('open').ok, true);
+assert.equal(state.rlcInventory.testContainers.length, 2);
+const openingState = structuredClone(state);
+const openingAct = (type, args) => engine.setDayNote(openingState, 'rlc-inventory/v1', JSON.stringify({ type, ...args }));
+assert.equal(openingAct('open-container', { id: 104 }).ok, false);
+assert.equal(openingState.rlcInventory.testContainers.find(entry => entry.id === 104).quantity, 1);
+containerLoot = '104\t32\t5\t3\tGold Rush\n104\t2044\t6\t15\tDueling Dragons\n133\t32\t5\t3\tGold Rush';
+const originalRandom = Math.random;
+const openWithRoll = (id, roll) => {
+  try {
+    Math.random = () => roll;
+    return openingAct('open-container', { id });
+  } finally { Math.random = originalRandom; }
+};
+const openFirstReward = id => openWithRoll(id, 0);
+assert.equal(openWithRoll(104, 0.79).ok, true);
+const opened = openingState.rlcInventory.lastContainerOpening;
+assert.equal(opened.id, 104);
+assert.equal(opened.product, 32);
+assert.equal(opened.quality, 5);
+const copiesAfterOpening = Number(openingState.rlcInventory.owned[opened.key]);
+assert.ok(copiesAfterOpening >= 1);
+assert.equal(openingState.rlcInventory.purchaseReceipts.at(-1).product, opened.product);
+assert.equal(openingAct('open-container', { id: 104 }).ok, false);
+containerDefinitions = '104\tRare Drop\n133\tGolden Gift';
+assert.equal(openingAct('open').ok, true);
+assert.equal(openingState.rlcInventory.testContainers.find(entry => entry.id === 104).quantity, 0);
+assert.equal(openingState.rlcInventory.testContainers.find(entry => entry.id === 133).quantity, 1);
+try {
+  Math.random = () => 0;
+  assert.equal(openingAct('open-container-native', { id: 133 }).ok, true);
+} finally { Math.random = originalRandom; }
+assert.equal(openingState.rlcInventory.purchaseReceipts.at(-1).container, 133);
+assert.equal(openingState.rlcInventory.owned[opened.key], copiesAfterOpening + 1);
+assert.equal(JSON.parse(JSON.stringify(openingState)).rlcInventory.owned[opened.key], copiesAfterOpening + 1);
+const received = openingState.rlcInventory.purchaseReceipts.at(-1);
+assert.ok(openingState.rlcInventory.equippableReceipts.includes(received.number));
+const activePreset = openingState.rlcInventory.presets[openingState.rlcInventory.active];
+activePreset.items.boost = { id: 10, paint: 0 };
+const decalBefore = structuredClone(activePreset.items.decal);
+assert.equal(openingAct('equip-receipt', { number: received.number }).ok, true);
+assert.deepEqual(activePreset.items.boost, { id: 32, paint: 0 });
+assert.deepEqual(activePreset.items.decal, decalBefore);
+assert.equal(openingAct('equip-receipt', { number: received.number }).ok, false);
+assert.equal(openingState.rlcInventory.owned[opened.key], copiesAfterOpening + 1);
+const wrongBody = { number: 90000, product: 4382, label: 'Ombre' };
+openingState.rlcInventory.owned['decal:4382'] = true;
+openingState.rlcInventory.purchaseReceipts.push(wrongBody);
+const originalBody = bodyId;
+bodyId = 23;
+assert.equal(openingAct('equip-receipt', { number: wrongBody.number }).ok, false);
+assert.ok(openingState.rlcInventory.purchaseReceipts.some(receipt => receipt.number === wrongBody.number));
+bodyId = originalBody;
+
+openingState.rlcInventory.testContainers.push({ id: 2487, label: 'Accelerator', quantity: 1 });
+assert.equal(openFirstReward(2487).ok, false);
+containerDefinitions = '';
+assert.equal(openingAct('open').ok, true);
+assert.ok(openingState.rlcInventory.testContainers.every(entry => entry.id !== 2487));
+const alternate = structuredClone(state);
+const alternateRoll = [0.81, 0];
+try {
+  Math.random = () => alternateRoll.shift();
+  assert.equal(engine.setDayNote(alternate, 'rlc-inventory/v1', JSON.stringify({ type: 'open-container', id: 104 })).ok, true);
+} finally { Math.random = originalRandom; }
+assert.equal(alternate.rlcInventory.lastContainerOpening.product, 2044);
+assert.equal(alternate.rlcInventory.lastContainerOpening.quality, 6);
+if (process.argv[2]) {
+  const openingWithoutNativeTable = structuredClone(state);
+  containerDefinitions = "3049\tGolden Egg '18";
+  containerLoot = '';
+  const openEgg = type => engine.setDayNote(openingWithoutNativeTable, 'rlc-inventory/v1',
+    JSON.stringify({ type, id: 3049 }));
+  assert.equal(openEgg('open').ok, true);
+  assert.deepEqual(openingWithoutNativeTable.rlcInventory.containerPreview[3049].map(([quality]) => quality),
+    [2, 3, 4, 5, 6]);
+  try {
+    Math.random = () => 0;
+    assert.equal(openEgg('open-container-native').ok, true);
+  } finally { Math.random = originalRandom; }
+  assert.equal(openingWithoutNativeTable.rlcInventory.lastContainerOpening.product, 1130);
+  assert.equal(openingWithoutNativeTable.rlcInventory.lastContainerOpening.quality, 2);
+  assert.equal(openingWithoutNativeTable.rlcInventory.testContainers.find(entry => entry.id === 3049).quantity, 0);
+  assert.equal(openEgg('open-container-native').ok, false);
+  const egg = openingWithoutNativeTable.rlcInventory.testContainers.find(entry => entry.id === 3049);
+  egg.quantity = 25;
+  assert.equal(openEgg('open').ok, true);
+  assert.equal(openingWithoutNativeTable.rlcInventory.testContainers.find(entry => entry.id === 3049).quantity, 25);
+  assert.equal(openEgg('open-container-native').ok, true);
+  assert.equal(openEgg('open').ok, true);
+  assert.equal(openingWithoutNativeTable.rlcInventory.testContainers.find(entry => entry.id === 3049).quantity, 24);
+
+}
+
+if (originalSessionFlag === undefined) delete process.env.RLC_SESSION_TEST;
+else process.env.RLC_SESSION_TEST = originalSessionFlag;
+if (originalContainerAppData === undefined) delete process.env.APPDATA;
+else process.env.APPDATA = originalContainerAppData;
+testAwards = [];
+act('open');
+const previousAppData = process.env.APPDATA;
+process.env.APPDATA ||= directory;
+tournamentDefinitions = [
+  'AutoTour_23_SuperSonicLegend_1\tS23 Tournament Winner\t16777215\t0',
+  'AutoTour_23_GrandChampion_1\tS23 Tournament Winner\t16777215\t0',
+  'NotATournament\tUnrelated title\t16777215\t0',
+].join('\n');
+assert.equal(act('open').ok, true);
+assert.equal(state.rlcInventory.titles.filter(title => title.group === 'tournament').length, 0);
+assert.equal(act('title', { key: 'id:AutoTour_23_SuperSonicLegend_1' }).ok, false);
+state.rlcInventory.tournamentTitles = [{
+  id: 'AutoTour_23_SuperSonicLegend_1', display: 'Offline fallback', color: '000000',
+}];
+assert.equal(act('open').ok, true);
+assert.equal(state.rlcInventory.titles.filter(title => title.group === 'tournament').length, 1);
+assert.equal(state.rlcInventory.titles.find(title => title.group === 'tournament').display, 'S23 Tournament Winner');
+assert.equal(act('title', { key: 'id:AutoTour_23_SuperSonicLegend_1' }).ok, true);
+assert.equal(act('title', { key: 'id:AutoTour_23_GrandChampion_1' }).ok, false);
+assert.equal(act('title', { key: 'id:NotATournament' }).ok, false);
+tournamentDefinitions = '';
+state.rlcInventory.tournamentTitles = [{
+  id: 'AutoTour_23_SuperSonicLegend_2', display: 'S23 Tournament Winner (SSL Pink)', color: 'FFD7EF', glow: 'FF69B4',
+}];
+assert.equal(act('open').ok, true);
+assert.equal(act('title', { key: 'id:AutoTour_23_SuperSonicLegend_2' }).ok, true);
+assert.ok(state.rlcInventory.titles.some(title => title.nativeId === 'AutoTour_23_SuperSonicLegend_2' &&
+  title.group === 'tournament' && title.glow === 'FF69B4'));
+delete state.rlcInventory.tournamentTitles;
+if (previousAppData === undefined) delete process.env.APPDATA;
+else process.env.APPDATA = previousAppData;
+act('open');
 assert.equal(act('title', { key: 'id:S35_SuperSonic_Legend' }).ok, true);
 engine.matchTitleLines(state, []);
 fs.writeFileSync(file, '\n');
@@ -133,6 +319,14 @@ engine.matchTitleLines(state, []);
 fs.writeFileSync(file, '\n');
 assert.deepEqual(rcon.send(['rcon_refresh_allowed', 'rlcareer_arm 19']),
   ['rcon_refresh_allowed', 'rlcareer_locker', 'rlcareer_arm 19']);
+const withLocker = ['rcon_refresh_allowed', 'rlcareer_locker', 'rlcareer_arm 19'];
+const selectedCode = writes.get(file);
+writes.set(file, 'stale');
+void rcon.rlcPrepareLocker({ port: 9002 }).then(sent => assert.equal(sent, true));
+assert.equal(writes.get(file), selectedCode);
+writes.set(file, 'stale');
+assert.deepEqual(rcon.send(withLocker), withLocker);
+assert.equal(writes.get(file), selectedCode);
 assert.deepEqual(rcon.send(['rlcareer_arm 19 spectate']), ['rlcareer_arm 19 spectate']);
 fixture.spectating = true;
 assert.deepEqual(engine.matchTitleLines(state, []), ['native']);
@@ -145,6 +339,7 @@ assert.equal(state.teams[0].budget, 100);
 
 async function testUi() {
   const listeners = new Map();
+  const actions = [];
   let html = '';
   const ctx = vm.createContext({
     S: { career: state, saveId: 'save1', lang: 'en' },
@@ -152,16 +347,23 @@ async function testUi() {
     topbarHtml: () => '<button class="" data-action="tab" data-tab="inbox">Office</button>',
     tabInnerHtml: () => '<div>Native</div>',
     window: { hub: {
-      lockerItems: async () => ({ order, slots: samples, paints: locker.PAINTS }),
-      setDayNote: async () => ({ ok: true, career: state, saveId: 'save1', lang: 'en' })
+      lockerItems: async () => ({ order, slots: {}, paints: locker.PAINTS }),
+      setDayNote: async (...args) => {
+        actions.push(args);
+        if (JSON.parse(args[0].text).type === 'catalogue') return act('catalogue');
+        return { ok: true, career: state, saveId: 'save1', lang: 'en' };
+      }
     } },
-    document: { addEventListener: (name, listener) => listeners.set(name, listener), createElement: () => ({}),
+    document: { addEventListener: (name, listener) => {
+      const previous = listeners.get(name);
+      listeners.set(name, previous ? event => { previous(event); return listener(event); } : listener);
+    }, createElement: () => ({}),
       querySelectorAll: () => [], head: { appendChild() {} } },
     queueMicrotask,
     render() { html = vm.runInContext('tabInnerHtml()', ctx); },
     esc: value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;')
   });
-  assert.equal(vm.runInContext('(' + installInventoryUi.toString() + ')()', ctx), 'installed');
+  assert.equal(vm.runInContext('(' + installInventoryUi.toString() + ')(true)', ctx), 'installed');
   assert.match(vm.runInContext('topbarHtml()', ctx), /data-tab="inventory">Inventory.*data-tab="inbox"/);
   await new Promise(resolve => setImmediate(resolve));
   assert.match(html, /Club budget · \$100/);
@@ -186,6 +388,35 @@ async function testUi() {
   assert.doesNotMatch(html, /Tournaments/);
   assert.match(html, /--inv-title-glow:#FF2800/);
   assert.match(html, /class="inv-title-equipped"/);
+  const garage = ctx.window.__rlcCareerGarage;
+  const snapshot = await garage.snapshot();
+  const boostRow = snapshot.findIndex(row => row[0] === 'equip' && row[3] === 'boost:32');
+  assert.ok(boostRow >= 0);
+  assert.equal(snapshot[boostRow][2], '1');
+  assert.equal(snapshot[boostRow][4], '1');
+  assert.equal(await garage.dispatch('favorite', boostRow, false), '');
+  assert.ok(actions.some(([request]) => request.text ===
+    JSON.stringify({ type: 'favorite', slot: 'boost', id: 32, enabled: false })));
+  assert.equal(await garage.dispatch('equip', boostRow), '');
+  assert.ok(actions.some(([request]) => request.day === 'rlc-inventory/v1' &&
+    request.text === JSON.stringify({ type: 'equip', slot: 'boost', id: 32 })));
+  const caseRow = snapshot.findIndex(row => row[0] === 'open-container' && row[3] === 104);
+  assert.ok(caseRow >= 0);
+  assert.equal(await garage.dispatch('open-container', caseRow, 133), 'Choose the action again.');
+  assert.equal(await garage.dispatch('open-container', caseRow, 104), '');
+  assert.equal(await garage.dispatch('open-container-native', caseRow, 133), 'Choose the action again.');
+  assert.equal(await garage.dispatch('open-container-native', caseRow, 104), '');
+  assert.ok(actions.some(([request]) => request.text === JSON.stringify({ type: 'open-container-native', id: 104 })));
+  assert.ok(actions.some(([request]) => request.day === 'rlc-inventory/v1' &&
+    request.text === JSON.stringify({ type: 'open-container', id: 104 })));
+  const receiptRow = snapshot.findIndex(row => row[0] === 'receipt' && row[4] === 32);
+  assert.ok(receiptRow >= 0);
+  assert.equal(await garage.dispatch('receipt', receiptRow), '');
+  assert.ok(actions.some(([request]) => request.day === 'rlc-inventory/v1' &&
+    request.text === JSON.stringify({ type: 'ack-purchase', number: 1 })));
+  assert.ok(JSON.parse(JSON.stringify(state)).rlcInventory.purchaseReceipts.some(receipt => receipt.number === 1));
+  assert.equal(act('ack-purchase', { number: 1 }).ok, true);
+  assert.ok(!(await garage.snapshot()).some(row => row[0] === 'receipt' && row[3] === 1));
   console.log('Club budget, owned items, fixed pagination, colors, titles and match handoff passed.');
 }
 

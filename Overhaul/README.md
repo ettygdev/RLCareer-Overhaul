@@ -16,7 +16,7 @@ node build.cjs
 
 The executable is written to `bin/RLCareer-Overhaul.exe`. The camera build expects the SDK's `imgui_bm.zip`. Runtime hooks use the user's installed Hub, RLBot, BakkesMod and Rocket League. The native menu delta header is used only when an installed movie matches a supported fingerprint. Its generator accepts local originals and locally assembled patches. The game movies are separate from this source tree.
 
-Local builders can provide optional `assets/rl-music-background.wav` and `assets/timeout-background.wav` files, and portrait files listed in `assets/coach-portraits/sources.json`. Use copies you have permission to use. The source builds without optional media. These audio and portrait files are omitted from the official release. See the [license](LICENSE) for permitted use.
+Local builders can provide optional `assets/rl-music-background.wav` and `assets/timeout-background.wav` files, and portrait files listed in `assets/coach-portraits/sources.json`. Use copies you have permission to use. The source builds without optional media. The official executable includes the intermission and technical timeout audio and coach portraits. See the [license](LICENSE) for permitted use.
 
 ## Verify the build
 

@@ -19,7 +19,7 @@ const { spawn } = require('node:child_process');
 const { randomUUID, randomInt } = require('node:crypto');
 const { getAsset } = require('node:sea');
 
-const version = '0.10.57';
+const version = '0.11.16';
 /* INVENTORY_HOOKS */
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -107,7 +107,12 @@ function installBundledBots(directory, restore = false) {
 
 async function main() {
   const args = process.argv.slice(2);
+  if (args.includes('--license')) {
+    process.stdout.write(Buffer.from(getAsset('overhaulLicense')));
+    return;
+  }
   const sessionTest = !args.includes('--no-rl-session');
+  const homePreview = !args.includes('--no-home-preview');
   if (args.includes('--steam-input-proxy')) return runSteamInputProxy();
   if (args.includes('--version')) {
     console.log('RLCareer Overhaul ' + version + ' · détection automatique');
@@ -164,6 +169,7 @@ async function main() {
   const renderer = JSON.stringify('(' + installInventoryUi.toString() + ')(' + JSON.stringify(sessionTest) + ')' );
   const inventory = '(' + installInventoryEngine.toString() + ')';
   const titleCatalog = getAsset('inventoryTitles', 'utf8');
+  const careerShopDefaults = getAsset('careerShopDefaults', 'utf8');
   const cameraBridge = '(' + installCameraBridge.toString() + ')';
   const cameraLookup = '(' + createLiquipediaCameraLookup.toString() + ')';
   const cameraProfiles = getAsset('cameraProfiles', 'utf8');
@@ -197,14 +203,22 @@ async function main() {
   const socialHelpers = '(' + coachAudience.toString() + '),(' + coachArchiveKey.toString() + ')';
   const coachUiHelpers = JSON.stringify(',' + socialHelpers + ')');
   const composureUi = JSON.stringify('(' + installComposureUi.toString() + ')()');
+  const matchStats = '(' + installMatchStats.toString() + ')';
+  const matchStatsUi = JSON.stringify('(' + installMatchStatsUi.toString() + ')()');
   const steamRequest = '(' + steamInputRequestFile.toString() + ')';
   const steamProxy = '(' + requestSteamProxy.toString() + ')';
   const releaseCheck = '(' + latestCareerRelease.toString() + ')';
   const notice = '(' + showVersionNotice.toString() + ')';
+  const notices = '(' + versionNotices.toString() + ')';
   const update = '(' + installCareerUpdate.toString() + ')';
   const compare = '(' + compareVersions.toString() + ')';
   const careerSetup = JSON.stringify('(' + installCareerSetup.toString() + ')(' +
-    JSON.stringify(process.execPath) + ',' + JSON.stringify(version) + ')');
+    JSON.stringify(process.execPath) + ',' + JSON.stringify(version) + ',' + JSON.stringify(homePreview) +
+    ',(' + installHubAudio.toString() + '))');
+  const hubQol = JSON.stringify('(' + installHubQol.toString() + ')()');
+  const homeStyle = homePreview ? JSON.stringify('(' + installHubVisuals.toString() + ')(' +
+    JSON.stringify('data:image/jpeg;base64,' + Buffer.from(getAsset('homeArena')).toString('base64')) +
+    ');(' + installCareerLayouts.toString() + ')();(' + installManagerMenus.toString() + ')();(' + installHomePreview.toString() + ')()') : null;
   const broadcast = '(' + installBroadcastResult.toString() + ')';
   const postmatchFrame = '(' + installPostmatchFrame.toString() + ')';
   const hudLogoRenderer = JSON.stringify('(' + rasterizeHudLogo.toString() + ')(');
@@ -221,23 +235,28 @@ async function main() {
     'if (!window) return "waiting-window";' +
     'if (!window.__rlcVersionLookup) {' +
       'window.__rlcVersionLookup = true;' +
+      'const present = item => window.isDestroyed() ? Promise.resolve(false) : ' +
+        'window.webContents.executeJavaScript(' + JSON.stringify(notice + '(') + '+JSON.stringify(item)+")");' +
+      'const collect = remote => ' + notices + '(' + JSON.stringify(version) + ',remote,electron.app.getVersion(),' +
+        compatible + ',' + JSON.stringify(modifierVersion) + ',' + compare + ');' +
+      'for (const item of collect(null)) void present(item).catch(()=>{});' +
       'void ' + releaseCheck + '(fetch,()=>new Promise((resolve,reject)=>{' +
         'process.getBuiltinModule("child_process").execFile("gh",["release","view","--repo","ettygdev/RLCareer-Overhaul","--json","tagName"],' +
         '{windowsHide:true,timeout:4500,maxBuffer:32768},(error,output)=>{' +
           'if(error){reject(error);return;}try{resolve(JSON.parse(output).tagName);}catch(e){reject(e);}' +
         '});' +
-      '})).then(remote=>{' +
-        'if(remote && ' + compare + '(' + JSON.stringify(version) + ',remote)===-1) void ' +
-          update + '(remote,' + JSON.stringify(version) + ',electron,window);' +
-        notice + '(electron.dialog,window,' + JSON.stringify(version) + ',null,' +
-        compatible + ',' + JSON.stringify(modifierVersion) + ',' + compare + ');}).catch(()=>{});' +
+      '})).then(async remote=>{' +
+        'const item = collect(remote).find(entry=>entry.type==="update");' +
+        'if(item && await present(item) && !window.isDestroyed()) await ' +
+          update + '(remote,electron,window,message=>present({type:"error",message}));' +
+      '}).catch(()=>{});' +
     '}' +
     (compatible ? 'if (!(await window.webContents.executeJavaScript("Boolean(window.__btierUI || document.querySelector(\'.mod-version-label\'))"))) return "waiting-filsta";' : '') +
     'await window.webContents.executeJavaScript(' + badge + ');' +
     'const modules = process.getBuiltinModule("module")._cache;' +
     'const find = file => Object.values(modules).find(module => module.filename?.split(String.fromCharCode(92)).join("/").endsWith("/app.asar/" + file))?.exports;' +
     'const loadThumbnails = ' + thumbnails + '((id,image,paints) => window.webContents.executeJavaScript("window.__rlcInventoryThumbnail?.(" + JSON.stringify(id) + "," + JSON.stringify(image) + "," + JSON.stringify(paints) + ")"));' +
-    'const engine = ' + inventory + '(find("engine/league.js"),find("setup/locker.js"),find("engine/titles.js"),find("setup/rcon.js"),process.getBuiltinModule("fs"),process.getBuiltinModule("path"),loadThumbnails,' + titleCatalog + ');' +
+    'const engine = ' + inventory + '(find("engine/league.js"),find("setup/locker.js"),find("engine/titles.js"),find("setup/rcon.js"),process.getBuiltinModule("fs"),process.getBuiltinModule("path"),loadThumbnails,' + titleCatalog + ',' + careerShopDefaults + ');' +
     'if (engine === "waiting-engine") return engine;' +
     'const fs = process.getBuiltinModule("fs"); const path = process.getBuiltinModule("path");' +
     'let officials; const league=find("engine/league.js"); const talk=find("engine/team-talk.js");' +
@@ -281,6 +300,7 @@ async function main() {
       'find("boards/index.js"),find("setup/discover.js"),find("setup/curtain.js"));' : '') +
     recruitment + '(league,' + recruitmentRulesSource + ',' + attributeResearch + ',find("setup/player-bots.js"));' +
     setupGear + '(league,' + gearCatalog + ');' +
+    matchStats + '(league);' +
     'await window.webContents.executeJavaScript(' + careerSetup + ');' +
     'const status = await window.webContents.executeJavaScript(' + renderer + ');' +
     'await ' + quickChat + '(find("engine/league.js"),find("setup/curtain.js"),fs,path,' +
@@ -294,6 +314,9 @@ async function main() {
     'await window.webContents.executeJavaScript(' + setupGearUi + ');' +
     'await window.webContents.executeJavaScript(' + ratingDials + ');' +
     'await window.webContents.executeJavaScript(' + worldAttributeUi + ');' +
+    'await window.webContents.executeJavaScript(' + matchStatsUi + ');' +
+    (homeStyle ? 'await window.webContents.executeJavaScript(' + homeStyle + ');' : '') +
+    'await window.webContents.executeJavaScript(' + hubQol + ');' +
     'return status;' +
     '})()';
   const deadline = Date.now() + 120000;

@@ -8,6 +8,14 @@ function installCareerExtras(engine, launch, curtain, scorebug, steamShortcut, o
   const originalResult = engine.applyUserResult;
   const originalBoost = engine.talkBoostFor;
   const day = state => Math.floor(Date.parse(state.currentDate) / 86400000);
+  engine.rlcNotifyPlayerCareer = (state, club, type, title, body) => {
+    if (!engine.isPlayerCareer?.(state) || club.id !== state.userTeamId ||
+        !Array.isArray(state.inbox) || !Number.isSafeInteger(state.nextId)) return;
+    const language = /^fr(?:\b|_)/i.test(state.lang || state.language || '') ? 1 : 0;
+    state.inbox.push({ id: state.nextId++, date: state.currentDate, type: 'rlc_club_' + type,
+      unread: true, resolved: false, title: title[language], body: body[language] });
+    if (state.inbox.length > 120) state.inbox.splice(0, state.inbox.length - 120);
+  };
   const workload = (state, id) => {
     const entry = state.rlcMatchFatigue?.[id];
     if (!Number.isFinite(entry?.load) || !Number.isFinite(day(state))) return 0;
@@ -91,7 +99,7 @@ function installCareerExtras(engine, launch, curtain, scorebug, steamShortcut, o
   return 'installed';
 }
 
-function installCareerSetup(launcherPath, modVersion) {
+function installCareerSetup(launcherPath, modVersion, visualsAvailable = true, installAudio) {
   if (typeof doctorHtml !== 'function' || doctorHtml.rlcSteamInput) return;
   if (typeof setStatus === 'function' && !setStatus.rlcMatchStatus) {
     const nativeStatus = setStatus;
@@ -105,9 +113,11 @@ function installCareerSetup(launcherPath, modVersion) {
   }
   const original = doctorHtml;
   const key = 'rlc-epic-steam-shortcut';
+  const visualKey = 'rlc-visual-style';
   const fr = () => document.documentElement.lang.toLowerCase().startsWith('fr') ||
     (typeof S !== 'undefined' && String(S?.language || S?.lang || '').toLowerCase().startsWith('fr'));
   const tr = (en, french) => fr() ? french : en;
+  const audioSettings = installAudio?.();
   const parse = value => /^(?:steam:\/\/rungameid\/)?(\d{17,20})\/?$/i.exec(value.trim())?.[1] || '';
   const style = document.createElement('style');
   style.textContent = `
@@ -130,12 +140,32 @@ function installCareerSetup(launcherPath, modVersion) {
     .rlc-setup-signature{margin:1.15rem 0 .2rem;text-align:end;color:var(--text-dim);
       font-size:var(--f-small,.8rem);letter-spacing:.035em}
     .rlc-setup-signature span{margin-inline-start:.45em;font-variant-numeric:tabular-nums}
+    .rlc-visual-setting{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.65rem}
+    .rlc-visual-setting select{min-width:min(100%,13rem);font:inherit;color:var(--text);background:var(--navy-2);
+      border:1px solid var(--line);border-radius:var(--r-sm);padding:.45rem .6rem}
+    .rlc-visual-setting select:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
   `;
   document.head.append(style);
 
   let setupSection = "general";
   function renderSetup(...args) {
     const id = parse(localStorage.getItem(key) || '');
+    const preference = localStorage.getItem(visualKey);
+    const selected = !visualsAvailable ? 'hub' : ['light','colorful','hub'].includes(preference) ? preference : 'overhaul';
+    const appearance = `<section class="doc-platform" id="rlc-visual-setup">
+      <div class="rlc-visual-setting">
+        <label class="doc-platform-k" for="rlc-visual-style">${tr('Interface appearance','Apparence de l’interface')}</label>
+        <select id="rlc-visual-style" data-rlc-visual-style ${visualsAvailable ? '' : 'disabled'}>
+          <option value="overhaul" ${selected === 'overhaul' ? 'selected' : ''}>${tr('Dark (default)','Sombre (par défaut)')}</option>
+          <option value="light" ${selected === 'light' ? 'selected' : ''}>${tr('Light','Clair')}</option>
+          <option value="colorful" ${selected === 'colorful' ? 'selected' : ''}>Colorful</option>
+          <option value="hub" ${selected === 'hub' ? 'selected' : ''}>${tr('Original Hub','Hub d’origine')}</option>
+        </select>
+      </div>
+      <p class="doc-intro">${visualsAvailable
+        ? tr('Applies to the Hub. Agency keeps its original layout in Player Career.', 'S’applique au Hub. L’Agence conserve sa disposition d’origine en Carrière joueur.')
+        : tr('The launcher is using the original visuals for this session.', 'Le lanceur force les visuels d’origine pour cette session.')}</p>
+    </section>`;
     const configured = id
       ? tr('Shortcut stored', 'Raccourci enregistré') : tr('Off', 'Désactivé');
     const content = `<section class="doc-platform" id="rlc-steam-setup">
@@ -187,7 +217,7 @@ function installCareerSetup(launcherPath, modVersion) {
       const mod = document.createElement('section');
       mod.dataset.rlcSettingsPanel='overhaul';
       mod.hidden=setupSection!=='overhaul';
-      mod.innerHTML=content;
+      mod.innerHTML=appearance+(audioSettings?.(tr) || '')+content;
       const heading=document.createElement('h2');
       heading.textContent=tr('Settings','Paramètres');
       page.append(heading,panel,general,mod);
@@ -229,14 +259,16 @@ function installCareerSetup(launcherPath, modVersion) {
       .rlc-changelog-grid p{margin:0;color:var(--text-dim)}
     `;
     const groups = [
-      [tr('Rocket League session','Session Rocket League'), tr('Start Rocket League from the Hub, switch between both windows and play new fixtures without restarting the game after a simulation.', 'Lancez Rocket League depuis le Hub, basculez entre les fenêtres et jouez une nouvelle rencontre sans redémarrer le jeu après une simulation.')],
-      [tr('Garage and titles','Garage et titres'), tr('Career cosmetics and titles appear in the Rocket League garage and profile during the offline Hub session. Match presets are prepared before the arena loads.', 'Les objets et titres de carrière apparaissent dans le garage et le profil de Rocket League pendant la session hors ligne du Hub. Le preset de match est préparé avant le chargement de l’arène.')],
-      [tr('Case opening','Ouverture de caisses'), tr('The career Reward Items preview is a work in progress. Full case opening is planned for the next update.', 'L’aperçu des caisses de carrière dans Reward Items est en cours de développement. L’ouverture complète est prévue pour la prochaine mise à jour.')],
-      [tr('Career compatibility','Compatibilité carrière'), tr('Designed for Manager Career. Player Career has not been tested and compatibility is not guaranteed.', 'Conçu pour la carrière Manager. Le mode Player Career n’a pas été testé et sa compatibilité n’est pas garantie.')]
+      [tr('Hub and themes','Hub et thèmes'), tr('Choose Dark, Light, Colorful or the original Hub appearance. Overhaul layouts update Home, Squad, Season, Transfers and Office.', 'Choisissez Sombre, Clair, Coloré ou l’interface d’origine. La refonte couvre l’accueil, l’effectif, la saison, les transferts et le bureau.')],
+      [tr('Continue and simulate','Reprise et simulation'), tr('Resume your latest save from the main menu. Use Simulate Until from Advance and review the results in a dedicated recap.', 'Reprenez la dernière sauvegarde depuis le menu principal. Utilisez Simuler jusqu’à depuis le panneau d’avancement et retrouvez les résultats dans un récapitulatif dédié.')],
+      [tr('Career Item Shop','Boutique de carrière'), tr('Browse rotating offers, painted variants, bundles and drops using career credits. Open supported drops in Reward Items. Case opening is still experimental.', 'Parcourez les offres tournantes, les variantes peintes, les lots et les caisses avec les crédits de carrière. Ouvrez les caisses compatibles depuis Reward Items. L’ouverture reste expérimentale.')],
+      [tr('Honours and match stats','Palmarès et statistiques'), tr('Review goals, assists, saves, shots, accuracy, demos and score for players across the league, including simulated matches.', 'Consultez les buts, passes, arrêts, tirs, la précision, les démos et le score des joueurs de toute la ligue, matchs simulés compris.')],
+      [tr('Match improvements','Améliorations en match'), tr('Quick Chat accepts faster D-pad inputs. Technical pauses are less frequent and full game restarts have been corrected.', 'Le chat rapide accepte des entrées directionnelles plus rapprochées. Les pauses techniques sont moins fréquentes et le redémarrage complet des manches a été corrigé.')],
+      [tr('Player Career','Carrière Joueur'), tr('Player Career has support for personal shop funds, Quick Chat and retained training sessions. Compatibility is still being tested. Manager Career remains the primary mode.', 'La carrière Joueur prend en charge les fonds personnels pour la boutique, le chat rapide et le maintien de la session en entraînement. Sa compatibilité est encore en cours de validation. La carrière Manager reste le mode principal.')]
     ];
     const changelog = () => '<details class="rlc-changelog"><summary><strong class="rlc-changelog-label">' +
         'Changelog</strong><small>v' + String(modVersion || '') + '</small></summary>' +
-        '<div class="rlc-changelog-body"><p>' + tr('Changes since public v0.10.2.', 'Nouveautés depuis la version publique v0.10.2.') +
+        '<div class="rlc-changelog-body"><p>' + tr('Changes since public v0.10.57.', 'Nouveautés depuis la version publique v0.10.57.') +
         '</p><div class="rlc-changelog-grid">' + groups.map(([title,body]) =>
           '<section><strong class="rlc-changelog-subtitle" role="heading" aria-level="3">'+title+'</strong><p>'+body+'</p></section>').join('')+'</div></div></details>';
     function mountChangelog() {
@@ -284,6 +316,13 @@ function installCareerSetup(launcherPath, modVersion) {
     save(panel, panel.querySelector('#rlc-epic-steam-shortcut').value);
   });
   document.addEventListener('change', async event => {
+    if (event.target?.matches?.('[data-rlc-visual-style]')) {
+      if (visualsAvailable && ['hub','overhaul','light','colorful'].includes(event.target.value)) {
+        localStorage.setItem(visualKey,event.target.value);
+        document.dispatchEvent(new Event('rlc-visual-style-change'));
+      }
+      return;
+    }
     if (event.target?.id !== 'rlc-steam-file') return;
     const panel = event.target.closest('#rlc-steam-setup');
     const file = event.target.files?.[0];

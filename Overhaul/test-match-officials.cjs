@@ -23,6 +23,9 @@ assert.deepEqual(rules.arena(state,{...fixture,stage:'semifinal'}),{lan:false,el
 const historic={events:[{id:1,kind:'open',name:'Open 1',regionId:'eu'}]};
 assert.deepEqual(rules.arena(historic,{...fixture,date:'2025-12-07',stage:'semifinal'}),{lan:true,eligible:true});
 assert.deepEqual([.05,.5,.9].map(rules.technicalOutcome),['resume','kickoff','restart']);
+assert.equal(rules.technicalChance(50),.04);
+assert.ok(rules.technicalChance(95)<.005);
+assert.equal(rules.technicalChance(100),0);
 const losses=[{homeGoals:2,awayGoals:3},{homeGoals:2,awayGoals:3}];
 assert.equal(rules.timeoutChance(losses.slice(0,1),true,5),0);
 assert.equal(rules.timeoutChance(losses,true,5),.30);

@@ -26,6 +26,10 @@ test('playing a different fixture after warmup and simulation starts RLBot and r
   const spec = put('rlbot_match.json');
   const server = put('RLBotServer.exe');
   const options = { spec, script: put('start_match.py'), python: put('python.exe') };
+  const nativeDrillScript = put('resources/rlbot/drills/start_drill.py');
+  const gameExe = put('Game/Binaries/Win64/RocketLeague.exe');
+  put('resources/rlbot/drills/map/RLCareer_Rings_01_P.udk','ring map');
+  put('resources/rlbot/drills/map/RLCareerDrillAssets.upk','shared assets');
   let pid = 123;
   let serverRunning = false;
   let serverStarts = 0;
@@ -33,6 +37,10 @@ test('playing a different fixture after warmup and simulation starts RLBot and r
   let lockerPrepared = 0;
   const launch = {
     startGameVerbatim() {},
+    launchSteamToMenu() {
+      assert.equal(fs.readFileSync(path.join(root,'Game/TAGame/CookedPCConsole/mods/rlcareer-drills/RLCareer_Rings_01_P.upk'),'utf8'),'ring map');
+      assert.equal(fs.readFileSync(path.join(root,'Game/TAGame/CookedPCConsole/mods/rlcareer-drills/RLCareerDrillAssets.upk'),'utf8'),'shared assets');
+    },
     async startMatch(input) {
       match = JSON.parse(fs.readFileSync(input.spec, 'utf8'));
       assert.equal(serverRunning, true);
@@ -42,6 +50,10 @@ test('playing a different fixture after warmup and simulation starts RLBot and r
   };
   const handlers = new Map();
   const status = [];
+  let endDrill;
+  let stops = 0;
+  let returns = 0;
+  const childOptions = [];
   handlers.set('play-match', async (_event, lineup) => {
     if (!serverRunning) {
       status.push('normal mode');
@@ -50,16 +62,27 @@ test('playing a different fixture after warmup and simulation starts RLBot and r
     fs.writeFileSync(spec, JSON.stringify({ serverPath: server, launcher: 'Epic', cars: lineup }));
     return launch.startMatch(options);
   });
+  handlers.set('start-drill', async () => {
+    assert.equal(serverRunning,true);
+    new cp.ChildProcess().spawn({ file:options.python,
+      args:[options.python,nativeDrillScript,'rings','--launcher','Epic'] });
+    void new Promise(resolve => { endDrill = resolve; }).then(() => new cp.ChildProcess().spawn({
+      file:'taskkill', args:['taskkill','/F','/IM','RocketLeague.exe']
+    }));
+    return { ok:true };
+  });
+  handlers.set('stop-drill', () => { stops++; return { ok:true }; });
   const electron = {
     ipcMain: { _invokeHandlers: handlers },
-    app: { getPath: () => root },
+    app: { getPath: () => root, getAppPath: () => path.join(root,'resources','app.asar') },
     dialog: { showMessageBox() { assert.fail('Unexpected server error'); } }
   };
   desktop.webContents = {};
   desktop.isDestroyed = () => false;
+  desktop.show = desktop.focus = () => {};
   const league = { setDayNote() {} };
   const rcon = {
-    async send() {},
+    async send(commands) { if (commands.includes('unreal_command "disconnect"')) returns++; },
     readConfig(file) {
       assert.equal(file, path.join(root, 'cfg', 'config.cfg'));
       return { port: 9002 };
@@ -72,6 +95,7 @@ test('playing a different fixture after warmup and simulation starts RLBot and r
     }
   };
   const cp = {
+    ChildProcess: class { spawn(options) { childOptions.push(options); } },
     execFile(_command, _args, _options, callback) { callback(null, String(pid)); },
     spawn(command, args) {
       assert.equal(command, options.python);
@@ -93,6 +117,7 @@ test('playing a different fixture after warmup and simulation starts RLBot and r
   const state = { fixtures: [{ id: 8, played: false }, { id: 9, played: false }], pendingMatch: null };
   const request = data => league.setDayNote(state, 'rlc-session/v1', JSON.stringify(data));
   const warmup = request({ type: 'prepare', saveId: 'test', fixtureId: 8 });
+  launch.launchSteamToMenu({ exe:gameExe });
   state.pendingMatch = warmup.fixtureId;
   fs.writeFileSync(spec, JSON.stringify({ serverPath: server, launcher: 'NoLaunch', cars: ['PEX'] }));
   await rcon.send([]);
@@ -116,9 +141,24 @@ test('playing a different fixture after warmup and simulation starts RLBot and r
   assert.equal(serverStarts, 2);
   assert.deepEqual(match.cars, ['NRG']);
 
+  const drill = handlers.get('start-drill');
+  assert.deepEqual(await drill(event,{ kind:'rings' }),{ ok:true });
+  assert.equal(childOptions.at(-1).args.at(-1),'NoLaunch');
+  assert.equal((await play(event,['during drill'])).ok,false);
+  endDrill();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(childOptions.at(-1).file,'tasklist.exe');
+  assert.equal(stops,1);
+  assert.equal(returns,1);
+  assert.deepEqual(await drill(event,{ kind:'rings' }),{ ok:true });
+  assert.deepEqual(await handlers.get('stop-drill')(event),{ ok:true });
+  assert.equal(stops,2);
+  assert.equal(returns,2);
+  const completedStarts = serverStarts;
+
   pid = 456;
   serverRunning = false;
   assert.deepEqual(await play(event, ['unmanaged']), { ok: false });
-  assert.equal(serverStarts, 2);
+  assert.equal(serverStarts, completedStarts);
   assert.deepEqual(status, ['normal mode']);
 });

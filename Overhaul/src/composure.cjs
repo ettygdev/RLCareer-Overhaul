@@ -160,6 +160,60 @@ function installComposure(engine, talk, staff) {
     }
   }
 
+  function trainComposure(state, player, trainer) {
+    const mental = playerComposure(player);
+    if (Number.isFinite(mental.last) && day(state) - mental.last < 7) return { ok:false, rlcError:'cooldown' };
+    const room = (mental.cap - mental.base) * 100 - mental.growth;
+    if (room <= 0) return { ok:false, rlcError:'cap' };
+    if (staff && !trainer) return { ok:false, rlcError:'coach-required' };
+    const gain = Math.min(room, staff ? 25 + Math.round(trainer.composure / 4) : 40 + 3 * (trainer?.bonus || 0));
+    mental.growth += gain;
+    mental.last = day(state);
+    return { ok:true, rlcGain:gain };
+  }
+  function coachSessions(state) {
+    if (!engine.isPlayerCareer?.(state) || state.pendingMatch != null || state.liveGame) return;
+    const today = day(state);
+    if (!Number.isFinite(today)) return;
+    for (const club of state.teams || []) {
+      if (!club || club.national) continue;
+      const trainer = coach(club, state);
+      const players = (club.playerIds || []).map(id => engine.playerById(state,id))
+        .filter(player => player && !player.retired && player.teamId === club.id);
+      if (!trainer || !players.length) {
+        delete club.rlcComposureSession;
+        continue;
+      }
+      const scheduled = club.rlcComposureSession;
+      if (scheduled && scheduled.coach !== (trainer.id || null)) delete club.rlcComposureSession;
+      if (club.rlcComposureSession && today >= scheduled.day) {
+        for (const player of players) if (scheduled.players.includes(player.id)) trainComposure(state,player,trainer);
+        delete club.rlcComposureSession;
+      }
+      if (club.rlcComposureSession || club.rlcComposureScheduledAt > today - 7) continue;
+      const eligible = players.filter(player => {
+        const mental = playerComposure(player);
+        return (mental.cap - mental.base) * 100 > mental.growth &&
+          (!Number.isFinite(mental.last) || today + 2 - mental.last >= 7);
+      });
+      if (!eligible.length) continue;
+      club.rlcComposureScheduledAt = today;
+      club.rlcComposureSession = { day:today + 2, coach:trainer.id || null, players:eligible.map(player => player.id) };
+      if (!eligible.some(player => player.id === state.userPlayerId)) continue;
+      const date = new Date((today + 2) * 86400000).toISOString().slice(0,10);
+      engine.rlcNotifyPlayerCareer?.(state,club,'composure',['Composure training','Entraînement de composure'],
+        [`Your coach has scheduled composure training for ${date}.`, `Ton coach a prévu une séance de composure le ${date}.`]);
+    }
+  }
+  if (typeof engine.advance === 'function') {
+    const advance = engine.advance;
+    engine.advance = Object.assign(function(state,...args) {
+      const result = advance.call(this,state,...args);
+      coachSessions(state);
+      return result;
+    },advance);
+  }
+
   const originalNote = engine.setDayNote;
   engine.setDayNote = Object.assign(function (state, noteDay, text) {
     if (noteDay !== key) return originalNote.apply(this, arguments);
@@ -170,14 +224,14 @@ function installComposure(engine, talk, staff) {
       const staffChanged = staff?.needsSave(state);
       return { ok: playerChanged || !!staffChanged };
     }
+    if (engine.isPlayerCareer?.(state)) return { ok:false, rlcError:'unavailable' };
     const drill = /^drill:(\d+):([0-7](?:,[0-7]){0,2})$/.exec(text);
     if (drill) {
       const player = engine.playerById(state, Number(drill[1]));
       const indices = drill[2].split(',').map(Number);
       const today = day(state);
       if (!player || player.retired || player.teamId !== state.userTeamId || state.liveGame ||
-          state.pendingMatch != null || !Number.isFinite(today) ||
-          (engine.isPlayerCareer?.(state) && player.id !== state.userPlayerId)) return {ok:false};
+          state.pendingMatch != null || !Number.isFinite(today)) return {ok:false};
       const stats = player.rlcAttributes;
       if (!stats || stats.values?.length !== 8) return {ok:false};
       const maximum = state.realism >= 1 ? Math.min(99,(player.potential || player.rating)+1) : 99;
@@ -206,18 +260,9 @@ function installComposure(engine, talk, staff) {
     const target = /^train:([0-9]+)$/.exec(text);
     const player = target && engine.playerById(state, Number(target[1]));
     const own = player && !player.retired && player.teamId === state.userTeamId;
-    if (!own || (engine.isPlayerCareer?.(state) && player.id !== state.userPlayerId) ||
-        state.liveGame || state.pendingMatch != null || !Number.isFinite(day(state))) return { ok: false, rlcError: 'unavailable' };
-    const mental = playerComposure(player);
-    if (Number.isFinite(mental.last) && day(state) - mental.last < 7) return { ok: false, rlcError: 'cooldown' };
-    const room = (mental.cap - mental.base) * 100 - mental.growth;
-    if (room <= 0) return { ok: false, rlcError: 'cap' };
-    const trainer = coach(engine.teamById(state, player.teamId), state);
-    if (staff && !trainer) return { ok: false, rlcError: 'coach-required' };
-    const gain = Math.min(room, staff ? 25 + Math.round(trainer.composure / 4) : 40 + 3 * (trainer?.bonus || 0));
-    mental.growth += gain;
-    mental.last = day(state);
-    return { ok: true, rlcGain: gain };
+    if (!own || state.liveGame || state.pendingMatch != null || !Number.isFinite(day(state)))
+      return { ok:false, rlcError:'unavailable' };
+    return trainComposure(state,player,coach(engine.teamById(state,player.teamId),state));
   }, originalNote, { rlcComposure: penalty });
   return penalty;
 }

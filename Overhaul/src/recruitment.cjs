@@ -117,6 +117,41 @@ function installRecruitment(engine,makeRules,research,botStyles) {
       }
     }
   }
+  function clubScouting(state) {
+    if (!engine.isPlayerCareer?.(state) || state.pendingMatch != null || state.liveGame ||
+        typeof state.currentDate !== 'string' || typeof engine.addDays !== 'function') return;
+    const month=state.currentDate.slice(0,7);
+    if (state.rlcScouting.aiMonth !== month) {
+      state.rlcScouting.aiMonth=month;
+      const candidates=(state.players || []).filter(player=>player && !player.retired && !player.isUser &&
+        Number.isFinite(player.rating) && Number.isFinite(player.age) && player.age<=24);
+      const teams=new Map((state.teams || []).filter(Boolean).map(club=>[club.id,club]));
+      for (const club of teams.values()) {
+        if (club.national || !club.playerIds?.length || !(club.budget>=20000) || club.rlcScoutingJob) continue;
+        const target=candidates.filter(player=>player.teamId!==club.id &&
+          (player.teamId<0 || (teams.get(player.teamId)?.regionId===club.regionId && !teams.get(player.teamId)?.national)) &&
+          !(club.rlcScoutingReports || []).some(report=>report.playerId===player.id))
+          .sort((a,b)=>a.age-b.age || b.rating-a.rating || a.id-b.id)[0];
+        if (!target) continue;
+        const level=Math.min(90, 50+Math.floor(club.budget/25000));
+        club.rlcScoutingJob={ playerId:target.id, level, endDate:engine.addDays(state.currentDate,10) };
+      }
+    }
+    for (const club of state.teams || []) {
+      const job=club?.rlcScoutingJob;
+      if (!job || job.endDate>state.currentDate) continue;
+      delete club.rlcScoutingJob;
+      const player=engine.playerById(state,job.playerId);
+      if (!player || player.retired || player.teamId===club.id) continue;
+      const report={playerId:player.id,date:state.currentDate};
+      makeReport(state,player,report,{level:job.level,youth:job.level,name:club.name});
+      if (!report.rlc) continue;
+      club.rlcScoutingReports=[...(club.rlcScoutingReports || []).slice(-11),report];
+      engine.rlcNotifyPlayerCareer?.(state,club,'scouting',['Scouting update','Point recrutement'],
+        [`The recruitment team has completed its report on ${player.name}.`,
+          `L’équipe de recrutement a terminé son rapport sur ${player.name}.`]);
+    }
+  }
   for (const method of ['generateLeague','migrateState','advance','processScouting','runTraining','startNextSeason']) {
     const original=engine[method];
     if (typeof original!=='function') continue;
@@ -129,6 +164,7 @@ function installRecruitment(engine,makeRules,research,botStyles) {
       initialize(current);
       if (method==='advance' || method==='processScouting' || method==='startNextSeason')
         complete(current,pending,previous,firstNewId);
+      if (method==='advance' && current?.rlcScouting) clubScouting(current);
       return result;
     },original);
   }
@@ -183,6 +219,7 @@ function installRecruitment(engine,makeRules,research,botStyles) {
     return {...result,days};
   }
   engine.startScouting=function(state,id,rand) {
+    if (engine.isPlayerCareer?.(state)) return {ok:false,error:'The club manages scouting.'};
     return dispatch(state,id,rand);
   };
   const roster=engine.scoutRoster;

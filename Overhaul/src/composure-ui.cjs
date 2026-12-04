@@ -76,6 +76,7 @@ function installComposureUi() {
   let busy = false, feedback = '', mentalMode = false, pickerCareer, pick;
   const mentalLabel = () => tr('Mental training','Préparation mentale');
   const originalTraining = trainingHtml;
+  const isPlayerCareer = () => typeof isPlayerMode === 'function' && isPlayerMode();
   function preparation(career) {
     const mine = teamById(career.userTeamId);
     const trainer = mine?.rlcMentalCoach;
@@ -177,6 +178,7 @@ function installComposureUi() {
   if (typeof trainingTileHtml === 'function') {
     const trainingTile = trainingTileHtml;
     trainingTileHtml = function (...args) {
+      if (isPlayerCareer()) return trainingTile.apply(this,args);
       const template = document.createElement('template');
       template.innerHTML = trainingTile.apply(this,args);
       const tile = [...template.content.querySelectorAll('.tile')].find(element =>
@@ -189,7 +191,7 @@ function installComposureUi() {
   }
   trainingHtml = function (...args) {
     const career = C();
-    if (!career?.teams || !career.players) return originalTraining.apply(this,args);
+    if (isPlayerCareer() || !career?.teams || !career.players) return originalTraining.apply(this,args);
     if (pickerCareer !== S?.saveId) {
       pickerCareer = S?.saveId;
       mentalMode = false;
@@ -203,7 +205,9 @@ function installComposureUi() {
       (mentalMode ? preparation(career) : individualDrills(career));
   };
   if (typeof BIG_LISTS !== 'undefined' && BIG_LISTS.training) {
+    const originalSub = BIG_LISTS.training.sub;
     BIG_LISTS.training.sub = function (...args) {
+      if (isPlayerCareer()) return typeof originalSub === 'function' ? originalSub.apply(this,args) : originalSub;
       if (!mentalMode) return esc(tr("Individual training · three sessions per player", "Entraînement individuel · trois séances par joueur"));
       const coach = teamById(C()?.userTeamId)?.rlcMentalCoach;
       return statLineHtml([

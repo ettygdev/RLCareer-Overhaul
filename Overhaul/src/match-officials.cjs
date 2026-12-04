@@ -56,7 +56,8 @@ function matchOfficialsRules() {
   function technicalOutcome(random) {
     return random < 1/3 ? 'resume' : random < 2/3 ? 'kickoff' : 'restart';
   }
-  return {network,arena,timeoutChance,benefit,roll,fit,technicalOutcome};
+  const technicalChance = reliability => .08 * (1 - fit(reliability, 0, 100) / 100);
+  return {network,arena,timeoutChance,benefit,roll,fit,technicalOutcome,technicalChance};
 }
 
 function installMatchOfficials(engine, talk, createRules, io) {
@@ -105,7 +106,8 @@ function installMatchOfficials(engine, talk, createRules, io) {
   function incident(state,fixture,game) {
     if (rules.arena(state,fixture).lan) return null;
     const affected=[fixture.homeId,fixture.awayId].filter(id=>
-      rules.roll(localSeed(state,fixture,game,'network:'+id))>=clubPlan(state,team(state,id)).reliability/100);
+      rules.roll(localSeed(state,fixture,game,'network:'+id))<
+        rules.technicalChance(clubPlan(state,team(state,id)).reliability));
     if (!affected.length) return null;
     const value=tag=>rules.roll(localSeed(state,fixture,game,tag));
     return {teamId:affected[Math.floor(value('network-side')*affected.length)],
@@ -139,8 +141,9 @@ function installMatchOfficials(engine, talk, createRules, io) {
     if (record[call.id]) return;
     const club=team(state,call.id);
     const {overall,mental,coach}=teamStats(state,fixture,club);
+    const managed=call.id===state.userTeamId && !engine.isPlayerCareer?.(state);
     record[call.id]={game:gameIndex(fixture),source:call.source,
-      boost:rules.benefit(overall,coach,call.id===state.userTeamId?70:mental,
+      boost:rules.benefit(overall,coach,managed?70:mental,
         rules.roll(localSeed(state,fixture,gameIndex(fixture),'timeout-boost:'+call.id)))};
   }
   function bonus(fixture,id) {
@@ -148,6 +151,7 @@ function installMatchOfficials(engine, talk, createRules, io) {
     return value?.game===gameIndex(fixture)?value.boost:0;
   }
   function allowsRequest(state,fixture) {
+    if (engine.isPlayerCareer?.(state)) return false;
     const managed=state.userTeamId;
     return !fixture.played && gameIndex(fixture)+1<(fixture.bestOf||5) &&
       !engine.seriesOver?.(fixture) && rules.arena(state,fixture).eligible &&
@@ -305,7 +309,8 @@ function installMatchOfficials(engine, talk, createRules, io) {
     const manual=takePauseMenuRequest(context,fixture,before+1);
     if (outcome?.seriesOver) return outcome;
     const request=readChoice(context.dir,token,'request');
-    const calls=choose(state,fixture,state.userTeamId,manual || request?.choice==='call');
+    const managed=engine.isPlayerCareer?.(state) ? null : state.userTeamId;
+    const calls=choose(state,fixture,managed,manual || request?.choice==='call');
     if (!calls.length) return outcome;
     const pending={fixtureId:String(fixture.id),game:gameIndex(fixture),token};
     liveBreak=pending;

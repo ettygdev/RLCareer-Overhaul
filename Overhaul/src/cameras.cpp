@@ -28,6 +28,7 @@
 #include <vector>
 #include "spectator-hud.h"
 #include "team-hud.h"
+#include "quick-chat-io.h"
 
 namespace {
 using CameraProfiles = std::unordered_map<std::string, ProfileCameraSettings>;
@@ -121,6 +122,8 @@ public:
     void onLoad() override {
         directory = gameWrapper->GetDataFolder() / "rlcareermode";
         lifecycle = std::make_shared<int>(0);
+        quickIo.start(directory);
+        for (unsigned i = 0; i < quickKeys.size(); ++i) quickKeyIndices[i] = gameWrapper->GetFNameIndexByString(quickKeys[i]);
         hudFontReady = hudFont.prepare(directory / "inventory-font-bahnschrift-v1");
         cvarManager->registerCvar("rlcareercameras_hud", "1", "Career spectator overlay", true, true, 0, true, 1);
         std::weak_ptr<int> life = lifecycle;
@@ -132,6 +135,7 @@ public:
             intermissionMusic.update();
             drawPostmatch(canvas);
             drawSpectatorHud(canvas);
+            pollQuickInput();
             updateQuickChat(canvas);
             drawOfficials(canvas);
         });
@@ -152,7 +156,8 @@ public:
         });
         cvarManager->registerNotifier("rlc_quick_direction", [this](std::vector<std::string> args) {
             if (args.size() == 2 && args[1].size() == 1 && args[1][0] >= '0' && args[1][0] <= '3')
-                quickDirection(unsigned(args[1][0] - '0'));
+                if (const auto direction = unsigned(args[1][0] - '0'); quickKeyIndices[direction] <= 0)
+                    quickDirection(direction);
         }, "Career quick chat D-pad routing", PERMISSION_ALL);
         nextTick();
         cvarManager->log("RL Career Cameras: loaded");
@@ -162,6 +167,7 @@ public:
         syncOfficialsMenu(false);
         setQuickBinds(false);
         cvarManager->removeNotifier("rlc_quick_direction");
+        quickIo.stop();
         gameWrapper->UnhookEventPost("Function TAGame.ReplayDirector_TA.EventAutoSaveChanged");
         gameWrapper->UnhookEvent(demoEvent);
         gameWrapper->UnhookEvent(destroyEvent);
@@ -240,10 +246,13 @@ private:
     std::string musicCue;
     long long nextMusicRetry = 0;
     IntermissionMusic intermissionMusic;
-    std::string quickSession;
-    bool quickEnabled = false, botCalls = false;
-    struct QuickChoice { std::string id, label; };
-    std::array<QuickChoice, 16> quickMessages;
+    quickChat::IO quickIo;
+    quickChat::Settings quickSettings;
+    quickChat::BotCall botCall;
+    quickChat::Rate quickRate;
+    std::optional<quickChat::Command> pendingQuickCommand;
+    std::array<int,4> quickKeyIndices{};
+    std::array<bool,4> quickHeld{};
     static constexpr std::array quickKeys{"XboxTypeS_DPad_Up", "XboxTypeS_DPad_Left",
         "XboxTypeS_DPad_Right", "XboxTypeS_DPad_Down"};
     std::array<std::string, 4> savedQuickBinds;
@@ -251,8 +260,8 @@ private:
     int quickGroup = -1;
     long long quickMenuUntil = 0, lastQuickCall = 0, lastBotCall = 0, quickTextUntil = 0;
     std::string quickSpeaker, quickText;
-    long long tacticUntil = 0, lastDirectionAt = 0;
-    int lastDirection = -1, tacticLevel = 3;
+    long long tacticUntil = 0;
+    int tacticLevel = 3;
     static constexpr std::array tacticModes{"park", "ultra_defensive", "defensive", "balanced",
         "attacking", "ultra_attacking", "all_out"};
     static constexpr std::array tacticLabels{"PARK THE BUS", "ULTRA DEFENSIVE", "DEFENSIVE", "BALANCED",
@@ -425,7 +434,14 @@ private:
                     server.StartNewRound();
                     server.SetSecondsRemaining(previous);
                 } else if (recovery == Recovery::Restart) {
+                    const int regulation = server.GetGameTime();
+                    const int clock = regulation >= 60 ? regulation : officials.startClock;
                     server.ResetGame();
+                    server.SetScoreAndTime(controller, 0, 0, clock, 0, 0);
+                    server.StartNewRound();
+                    server.SetGameTimeRemaining(static_cast<float>(clock));
+                    server.SetSecondsRemaining(clock);
+                    server.SetTotalGameTimePlayed(0.f);
                     demos.clear();
                     effects.clear();
                 }
@@ -890,8 +906,8 @@ private:
             timeoutCue.clear();
         std::ifstream fallback(directory / "inventory-intermission-music.txt");
         std::string resultCue;
-        if (!(fallback >> resultCue >> expires) || expires <= nowMs() || quickSession.empty() ||
-            !resultCue.starts_with("postmatch-" + quickSession + "-")) resultCue.clear();
+        if (!(fallback >> resultCue >> expires) || expires <= nowMs() || quickSettings.session.empty() ||
+            !resultCue.starts_with("postmatch-" + quickSettings.session + "-")) resultCue.clear();
         auto server = gameWrapper->GetGameEventAsServer();
         updatePostmatch(server);
         const bool live = server && server.GetbRoundActive() && !server.GetbMatchEnded();
@@ -921,42 +937,30 @@ private:
         intermissionMusic.update();
     }
 
-    void readQuickSettings() {
-        std::ifstream input(directory / "inventory-quick-chat.tsv");
-        bool enabled = false, calls = false;
-        long long expires = 0;
-        if (!(input >> quickSession >> enabled >> calls >> expires) || expires < nowMs()) enabled = false;
-        quickEnabled = enabled;
-        botCalls = calls;
-        std::string line;
-        std::getline(input, line);
-        for (auto& choice : quickMessages) {
-            choice = {};
-            if (!std::getline(input, line)) continue;
-            const auto split = line.find('\t');
-            if (split == std::string::npos) continue;
-            choice.id = line.substr(0, split);
-            choice.label = line.substr(split + 1, 64);
+    bool quickEnabled() const {
+        return quickSettings.enabled && quickSettings.expires > nowMs();
+    }
+
+    void pollQuickInput() {
+        quickIo.receive(quickSettings,botCall);
+        if (!quickBinds) return;
+        const auto now = nowMs();
+        if (quickEnabled() && quickSettings.calls && botCall.match == request.token &&
+            botCall.created > lastBotCall && botCall.created <= now && now - botCall.created < 3000 &&
+            now - lastQuickCall >= 1500 && playedInputActive()) {
+            quickSpeaker = botCall.speaker;
+            quickText = botCall.message;
+            quickTextUntil = now + 2900;
+            lastBotCall = botCall.created;
         }
-        if (botCalls && quickEnabled && request.roster.size() == 5 && serverAddress &&
-            request.token.starts_with(quickSession + "-")) {
-            std::ifstream bot(directory / "inventory-quick-bot.txt");
-            std::string session, name;
-            long long created = 0;
-            if (bot >> session >> created && session == request.token && created > lastBotCall &&
-                created <= nowMs() && nowMs() - created < 3000) {
-                std::getline(bot, name);
-                std::getline(bot, name);
-                std::string message;
-                std::getline(bot, message);
-                if (!name.empty() && name.size() <= 48 && !message.empty() && message.size() <= 48) {
-                    quickSpeaker = name;
-                    quickText = message;
-                    quickTextUntil = nowMs() + 2900;
-                    lastBotCall = created;
-                }
-            }
+        for (unsigned direction = 0; direction < quickKeyIndices.size(); ++direction) {
+            if (quickKeyIndices[direction] <= 0) continue;
+            const bool pressed = gameWrapper->IsKeyPressed(quickKeyIndices[direction]);
+            const bool edge = pressed && !quickHeld[direction];
+            quickHeld[direction] = pressed;
+            if (edge) quickDirection(direction);
         }
+        if (pendingQuickCommand && quickIo.publish(*pendingQuickCommand)) pendingQuickCommand.reset();
     }
 
     static std::string quickBind(unsigned direction) {
@@ -970,7 +974,11 @@ private:
         if (entering || !active) {
             quickGroup = -1;
             quickMenuUntil = tacticUntil = quickTextUntil = 0;
-            lastDirection = -1;
+            lastQuickCall = lastBotCall = 0;
+            quickRate = {};
+            pendingQuickCommand.reset();
+            for (unsigned i = 0; i < quickKeyIndices.size(); ++i)
+                quickHeld[i] = entering && quickKeyIndices[i] > 0 && gameWrapper->IsKeyPressed(quickKeyIndices[i]);
         }
         for (unsigned i = 0; i < quickKeys.size(); ++i) {
             const auto current = cvarManager->getBindStringForKey(quickKeys[i]);
@@ -992,7 +1000,7 @@ private:
 
     bool playedInputActive() {
         if (!serverAddress || request.roster.size() != 5 ||
-            request.expires <= nowMs() || !request.token.starts_with(quickSession + "-") ||
+            request.expires <= nowMs() || !request.token.starts_with(quickSettings.session + "-") ||
             gameWrapper->IsInOnlineGame() || gameWrapper->IsInReplay() || gameWrapper->IsInFreeplay()) return false;
         auto server = gameWrapper->GetGameEventAsServer();
         auto controller = gameWrapper->GetPlayerController();
@@ -1035,31 +1043,24 @@ private:
         auto server = gameWrapper->GetGameEventAsServer();
         if (!server || server.GetPauser()) return;
         const auto now = nowMs();
-        if (lastDirection == int(direction) && now - lastDirectionAt < 175) return;
-        lastDirection = int(direction);
-        lastDirectionAt = now;
-        if (quickEnabled && quickGroup >= 0 && quickMenuUntil >= now) {
+        if (quickEnabled() && quickGroup >= 0 && quickMenuUntil >= now) {
             const auto group = quickGroup;
             quickGroup = -1;
-            if ((group == 1 && server.GetbBallHasBeenHit()) || now - lastQuickCall < 1300) return;
-            const auto& choice = quickMessages[group * 4 + direction];
-            if (choice.id.empty()) return;
-            const auto temporary = directory / "inventory-quick-command.tmp";
-            std::ofstream output(temporary, std::ios::trunc);
-            output << request.token << ' ' << now + 4500 << ' ' << group << ' ' << choice.id << '\n';
-            output.close();
-            if (output && MoveFileExW(temporary.c_str(),
-                (directory / "inventory-quick-command.txt").c_str(), MOVEFILE_REPLACE_EXISTING)) {
-                lastQuickCall = now;
-                quickSpeaker = "YOU";
-                quickText = choice.label;
-                quickTextUntil = now + 2900;
-            }
+            if (group == 1 && server.GetbBallHasBeenHit()) return;
+            const auto& choice = quickSettings.choices[group * 4 + direction];
+            if (choice.id.empty() || !quickRate.accept(now)) return;
+            quickChat::Command command{request.token,choice.id,now + 4500,group};
+            if (!quickIo.publish(command)) pendingQuickCommand = std::move(command);
+            else pendingQuickCommand.reset();
+            lastQuickCall = now;
+            quickSpeaker = "YOU";
+            quickText = choice.label;
+            quickTextUntil = now + 2900;
         } else {
-            if (!quickEnabled) return;
+            if (!quickEnabled()) return;
             constexpr std::array<int,4> groups{0,2,3,1};
             const int group=groups[direction];
-            if ((group == 1 && server.GetbBallHasBeenHit()) || quickMessages[group*4].id.empty()) return;
+            if ((group == 1 && server.GetbBallHasBeenHit()) || quickSettings.choices[group*4].id.empty()) return;
             quickGroup = group;
             quickMenuUntil = now + 2300;
             tacticUntil = 0;
@@ -1074,8 +1075,8 @@ private:
         auto local = controller ? controller.GetPRI() : PriWrapper(0);
         if (!local) return;
         const auto now = nowMs();
-        const bool choosing = quickEnabled && quickGroup >= 0 && quickMenuUntil > now;
-        const bool showingCall = quickEnabled && quickTextUntil > now;
+        const bool choosing = quickEnabled() && quickGroup >= 0 && quickMenuUntil > now;
+        const bool showingCall = quickEnabled() && quickTextUntil > now;
         const bool showingTactic = !choosing && tacticUntil > now;
         if (!choosing && !showingCall && !showingTactic) return;
         const auto screen = canvas.GetSize();
@@ -1093,7 +1094,7 @@ private:
             for (unsigned i = 0; i < 4; ++i) {
                 const float row = y + 29 + 28 * i;
                 panel.direction(i, x + 13, row + 5);
-                panel.text(quickMessages[quickGroup * 4 + i].label, x + 43, row, width - 57, 25, 16);
+                panel.text(quickSettings.choices[quickGroup * 4 + i].label, x + 43, row, width - 57, 25, 16);
                 if (i != 3) panel.box(x + 43, row + 25, width - 57, 1, {48, 61, 74, 235});
             }
             panel.box(x, y + height - 3, width * (quickMenuUntil - now) / 2300, 3, panel.accent);
@@ -1126,7 +1127,6 @@ private:
         if (nowMs() >= nextRead) {
             nextRead = nowMs() + (breakPhase=="loading" ? 120 : 600);
             request = readRequest(directory / "inventory-cameras.tsv");
-            readQuickSettings();
             if (!hudFontReady && !request.roster.empty()) hudFontReady = hudFont.prepare(directory / "inventory-font-bahnschrift-v1");
         }
         auto server = gameWrapper->GetGameEventAsServer();

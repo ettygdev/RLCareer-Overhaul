@@ -2,6 +2,8 @@
 import math
 import os
 from pathlib import Path
+from queue import Empty, Full, Queue
+from threading import Thread
 import time
 
 from rlbot.flat import MatchPhase
@@ -9,35 +11,76 @@ from rlbot.flat import MatchPhase
 _launch = os.environ.get("RLC_INVENTORY_LAUNCH_TOKEN")
 _tactics = os.environ.get("RLCAREER_TACTICS")
 _dir = Path(_tactics).parent if _launch and _tactics else None
-_cached_at = float("-inf")
 _settings = None
+_worker = None
+_outbox = Queue(maxsize=1)
+_next_announcement = 0.0
+_last_announcement = None
 
 
-def _refresh():
-    global _cached_at, _settings
-    now = time.monotonic()
-    if _dir is None or now - _cached_at < 0.08:
-        return _settings
-    _cached_at = now
-    _settings = None
+def _read_session():
     try:
         token, enabled, calls, expires = (_dir / "inventory-quick-chat.tsv").read_text(encoding="utf-8").splitlines()[0].split()
         match = (_dir / "inventory-cameras.tsv").read_text(encoding="utf-8").splitlines()[0].split()
         if token == _launch and enabled == "1" and int(expires) >= time.time() * 1000 and match[0].startswith(token + "-") and match[2] == "5":
-            command = None
-            try:
-                target, deadline, group, action = (_dir / "inventory-quick-command.txt").read_text(encoding="utf-8").split()
-                if target == match[0] and int(deadline) >= time.time() * 1000:
-                    command = (group, action)
-            except (OSError, ValueError):
-                pass
-            _settings = (calls == "1", command, match[0])
+            return calls == "1", match[0]
     except (OSError, ValueError, IndexError):
         pass
+    return None
+
+
+def _read_command(match):
+    try:
+        target, deadline, group, action = (_dir / "inventory-quick-command.txt").read_text(encoding="utf-8").split()
+        if target == match and int(deadline) >= time.time() * 1000:
+            return group, action
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _run_io():
+    global _settings, _next_announcement, _last_announcement
+    session = None
+    next_session = 0.0
+    while True:
+        now = time.monotonic()
+        if now >= next_session:
+            next_session = now + 0.25
+            session = _read_session()
+        _settings = (session[0], _read_command(session[1]), session[1]) if session else None
+        try:
+            match, name, message = _outbox.get(timeout=0.045 if session else 0.15)
+        except Empty:
+            continue
+        if session and session[0] and match == session[1] and _write_announcement(match, name, message):
+            sent_at = time.monotonic()
+            _last_announcement = match, name, message, sent_at
+            _next_announcement = sent_at + 6
+
+
+def _refresh():
+    global _worker
+    if _dir is not None and _worker is None:
+        _worker = Thread(target=_run_io, name="Overhaul Quick Chat", daemon=True)
+        _worker.start()
     return _settings
 
 
 def _announce(match, name, message):
+    global _next_announcement
+    now = time.monotonic()
+    if now < _next_announcement:
+        return False
+    try:
+        _outbox.put_nowait((match, name, message))
+    except Full:
+        return False
+    _next_announcement = max(_next_announcement, now + 1)
+    return True
+
+
+def _write_announcement(match, name, message):
     file = _dir / "inventory-quick-bot.txt"
     lock = _dir / "inventory-quick-bot.lock"
     try:
@@ -192,11 +235,15 @@ def quick_role(bot, packet, me):
         bot.quick_call_match = match
         bot.quick_candidate = ("", 0.0)
         bot.quick_call_history = {}
+        bot.quick_sample_at = 0.0
 
     def say(text, sustained=False):
         if not calls:
             return
         now = time.monotonic()
+        sent = _last_announcement
+        if sent and sent[0] == match and sent[1] == me.name:
+            bot.quick_call_history[sent[2]] = sent[3]
         previous, since = bot.quick_candidate
         if sustained and previous != text:
             bot.quick_candidate = (text, now)
@@ -207,28 +254,33 @@ def quick_role(bot, packet, me):
         communication = entry.get("communication", 70)
         min_duration = 0.10 if text.startswith("Passing") else 0.28
         if text and (not sustained or now - since >= min_duration * (1.7 - communication / 100)):
-            if now - bot.quick_call_history.get(text, float("-inf")) >= 21 - communication / 10 and _announce(match, me.name, text):
-                bot.quick_call_history[text] = now
+            if now - bot.quick_call_history.get(text, float("-inf")) >= 21 - communication / 10:
+                _announce(match, me.name, text)
 
     own = -5120
     side_x = -950 if position.x < 0 else 950
     support_y = max(-3500, min(2650, b.y - 1100))
-    danger = phase == MatchPhase.Active and (bot.shot_coming(ball) or b.y < -4200)
-
-    if not selection or (group == "1" and selection[0] != "1") or (group == "0" and selection[0] == "1"):
-        if calls and phase == MatchPhase.Kickoff:
+    responding = selection and (group == "1") == (selection[0] == "1")
+    if not responding:
+        now = time.monotonic()
+        if not calls or now < bot.quick_sample_at:
+            return False, None
+        bot.quick_sample_at = now + 0.075
+        if phase == MatchPhase.Kickoff:
             from rlc_bot_style import BotStyle
             taker = BotStyle.kickoff_taker(packet, me.team)
             if taker == bot.index:
                 say("I got kickoff!")
             elif taker is not None and abs(BotStyle.support_spawn(packet, bot.index, taker)[1]) == 1280:
                 say("Following kickoff!")
-        if calls and phase == MatchPhase.Active:
+        if phase == MatchPhase.Active:
+            danger = b.y < -4200 or bot.shot_coming(ball)
             say(_read_play(bot, packet, me, humans[0][1], nearest, danger), sustained=True)
         return False, None
 
     bot.quick_candidate = ("", 0.0)
     _, action = selection
+    danger = phase == MatchPhase.Active and (b.y < -4200 or bot.shot_coming(ball))
     if action == "attack" and danger:
         return False, None
     if phase == MatchPhase.Active and action in ("defend", "rotate"):

@@ -113,7 +113,7 @@ function installQuickChatUi(catalog) {
   const originalTop = topbarHtml;
   const originalTab = tabInnerHtml;
   topbarHtml = function quickChatTop(...args) {
-    return originalTop.apply(this, args).replace(/<button\b[^>]*data-action="tab"[^>]*data-tab="inbox"/,
+    return originalTop.apply(this, args).replace(/<button\b[^>]*\bdata-tab=["'](?:inbox|agency)["']/,
       match => '<button type="button" class="' + (tab === 'rlc-quick-chat' ? 'active' : '') +
         '" data-action="tab" data-tab="rlc-quick-chat">Quick Chat</button>' + match);
   };

@@ -45,6 +45,38 @@ function installCareerSession(electron, window, fs, path, cp, launch, rcon, leag
   let lastCommand = '';
   let message = '';
   let seenAt = 0;
+  let retainedDrill = null;
+  let verifyRetainedDrill;
+  const drillFolder = typeof electron.app.getAppPath === 'function'
+    ? path.join(path.dirname(electron.app.getAppPath()), 'rlbot', 'drills') : null;
+  const stagedDrillMaps = new Set();
+
+  function prepareDrillMaps(executable) {
+    if (!drillFolder || typeof executable !== 'string' || !path.isAbsolute(executable) ||
+        !/^RocketLeague[.]exe$/i.test(path.basename(executable)) || stagedDrillMaps.has(executable)) return;
+    const source = path.join(drillFolder,'map');
+    if (!fs.existsSync(source)) return;
+    const output = path.resolve(path.dirname(executable),'..','..','TAGame','CookedPCConsole','mods','rlcareer-drills');
+    fs.mkdirSync(output,{ recursive:true });
+    for (const entry of fs.readdirSync(source,{ withFileTypes:true })) {
+      if (!entry.isFile() || !/[.](udk|upk)$/i.test(entry.name)) continue;
+      const from = path.join(source,entry.name);
+      const to = path.join(output,entry.name.replace(/[.]udk$/i,'.upk'));
+      if (fs.existsSync(to) && fs.statSync(from).size === fs.statSync(to).size &&
+          fs.readFileSync(from).equals(fs.readFileSync(to))) continue;
+      fs.copyFileSync(from,to);
+    }
+    stagedDrillMaps.add(executable);
+  }
+  for (const [method, key] of [['launchSteamToMenu','exe'], ['launchEpicToMenu','expectedExe'], ['startGameVerbatim',null]]) {
+    const original = launch[method];
+    if (typeof original !== 'function') continue;
+    launch[method] = function stageNativeDrills(options, ...args) {
+      try { prepareDrillMaps(key ? options?.[key] : options); }
+      catch (error) { log('Training maps before startup: ' + error.message); }
+      return original.call(this,options,...args);
+    };
+  }
 
   if (typeof boards?.prepareForMatch === 'function') {
     const prepareBoards = boards.prepareForMatch;
@@ -103,6 +135,7 @@ function installCareerSession(electron, window, fs, path, cp, launch, rcon, leag
       if (event.sender !== window.webContents || warmup?.phase === 'running' ||
           !sessionRuntime || sessionRuntime.pid !== sessionPid)
         return nativePlay.call(this, event, ...args);
+      if (retainedDrill) return { ok:false, error:'Finish the current training session first.' };
       if (preparingMatch) return { ok: false };
       preparingMatch = true;
       const runtime = sessionRuntime;
@@ -142,6 +175,117 @@ function installCareerSession(electron, window, fs, path, cp, launch, rcon, leag
     return true;
   };
   const send = rcon.send;
+  const nativeDrill = handlers?.get?.('start-drill');
+  const nativeStopDrill = handlers?.get?.('stop-drill');
+  if (typeof nativeDrill === 'function' && typeof nativeStopDrill === 'function' &&
+      cp.ChildProcess?.prototype?.spawn && drillFolder) {
+    const { AsyncLocalStorage } = process.getBuiltinModule('async_hooks');
+    const context = new AsyncLocalStorage();
+
+    async function returnFromDrill(drill) {
+      if (await rlPid().catch(() => 0) !== drill.pid || sessionPid !== drill.pid) return false;
+      const setup = rcon.readConfig?.(path.join(root,'cfg','config.cfg'));
+      if (!setup || await send.call(rcon,['rcon_refresh_allowed','unreal_command "disconnect"'],setup) === false)
+        return false;
+      log('Training returned to menu for Rocket League PID ' + drill.pid);
+      return true;
+    }
+    verifyRetainedDrill = async () => {
+      const drill = retainedDrill;
+      if (!drill?.acceptedAt || drill.finishing || Date.now() - drill.acceptedAt < 3000) return;
+      const running = await window.webContents.executeJavaScript('window.__rlcCareerGarage?.drillRunning()');
+      if (running !== false || drill !== retainedDrill || drill.finishing) return;
+      drill.finishing = true;
+      try { await returnFromDrill(drill); }
+      finally { if (drill === retainedDrill) retainedDrill = null; }
+    };
+
+    const spawn = cp.ChildProcess.prototype.spawn;
+    cp.ChildProcess.prototype.spawn = function retainTrainingGame(options) {
+      const drill = context.getStore();
+      if (!drill || !Array.isArray(options?.args))
+        return spawn.call(this,options);
+      const args = options.args;
+      const script = path.join(drillFolder,'start_drill.py');
+      const rlTraining = args[1] && path.normalize(args[1]).toLowerCase() === path.normalize(script).toLowerCase();
+      const launcher = args.indexOf('--launcher');
+      if (rlTraining && drill === retainedDrill && drill.pid === sessionPid &&
+          launcher > 1 && /^(Steam|Epic)$/.test(args[launcher + 1])) {
+        const attached = args.slice();
+        attached[launcher + 1] = 'NoLaunch';
+        drill.started = true;
+        return spawn.call(this,{ ...options, args:attached, windowsHide:true });
+      }
+      const executable = path.win32.basename(String(options.file));
+      const isGameClose = /^taskkill(?:[.]exe)?$/i.test(executable) &&
+        /^\/(?:f \/)?im rocketleague[.]exe$/i.test(args.slice(1).join(' '));
+      if (!drill.started || !isGameClose) return spawn.call(this,options);
+      if (!drill.finishing) {
+        drill.finishing = true;
+        void returnFromDrill(drill).catch(error => log('Training return: ' + error.message)).then(async () => {
+          if (retainedDrill !== drill) return;
+          try { await nativeStopDrill.call(drill.receiver,drill.event); }
+          catch (error) { log('Training results: ' + error.message); }
+          finally {
+            if (retainedDrill === drill) retainedDrill = null;
+            if (!window.isDestroyed()) { window.show(); window.focus(); }
+          }
+        });
+      }
+      const query = 'tasklist.exe';
+      return spawn.call(this,{ ...options, file:query,
+        args:[query,'/FI','IMAGENAME eq RocketLeague.exe','/NH'], windowsHide:true });
+    };
+
+    handlers.set('start-drill', async function startRetainedDrill(event,...args) {
+      const runtime = sessionRuntime;
+      if (event.sender !== window.webContents || !runtime || runtime.pid !== sessionPid ||
+          await rlPid().catch(() => 0) !== runtime.pid) return nativeDrill.call(this,event,...args);
+      if (retainedDrill || preparingMatch) return { ok:false, error:'A session is already starting.' };
+      const drill = { pid:runtime.pid, receiver:this, event, started:false, finishing:false };
+      retainedDrill = drill;
+      let accepted = false;
+      try {
+        await prepareBotServer(runtime);
+        if (drill.cancelled) return { ok:false, error:'Training launch was cancelled.' };
+        const result = await context.run(drill,() => nativeDrill.call(this,event,...args));
+        accepted = result?.ok === true && drill.started && !drill.cancelled;
+        if (accepted) {
+          drill.acceptedAt = Date.now();
+          log('Native drill attached to retained Rocket League PID ' + drill.pid);
+        }
+        return result;
+      } catch (error) {
+        log('Training launch: ' + error.message);
+        return { ok:false, error:error.message };
+      } finally {
+        if (!accepted && retainedDrill === drill) retainedDrill = null;
+      }
+    });
+    handlers.set('stop-drill', async function stopRetainedDrill(event,...args) {
+      const drill = retainedDrill;
+      if (event.sender !== window.webContents || !drill) return nativeStopDrill.call(this,event,...args);
+      try {
+        const result = await nativeStopDrill.call(this,event,...args);
+        if (drill.started) await returnFromDrill(drill).catch(error => log('Training return: ' + error.message));
+        return result;
+      } finally {
+        if (retainedDrill === drill) retainedDrill = null;
+      }
+    });
+    const cancelDrill = event => {
+      const drill = retainedDrill;
+      if (event.sender !== window.webContents || !drill || drill.cancelled) return;
+      drill.cancelled = true;
+      if (drill.started) {
+        void returnFromDrill(drill).catch(error => log('Training cancel: ' + error.message)).finally(() => {
+          if (retainedDrill === drill) retainedDrill = null;
+        });
+      }
+    };
+    electron.ipcMain.on?.('drill-cancel',cancelDrill);
+    window.once('closed',() => electron.ipcMain.removeListener?.('drill-cancel',cancelDrill));
+  }
   rcon.send = async function sessionMatchArm(commands, ...rest) {
     const job = warmup?.phase === 'running' ? warmup : null;
     if (sessionPid && commands?.length === 1 && commands[0] === 'rlcareer_disarm' &&
@@ -358,6 +502,7 @@ function installCareerSession(electron, window, fs, path, cp, launch, rcon, leag
   let nextSessionCheck = 0;
   let lastRunning;
   let catalogueStamp = '';
+  let zenSnapshotStatus = '';
   const timer = setInterval(async () => {
     if (window.isDestroyed() || seenAt) return;
     seenAt = Date.now();
@@ -368,6 +513,7 @@ function installCareerSession(electron, window, fs, path, cp, launch, rcon, leag
         if (current !== null && current !== sessionPid) {
           sessionPid = 0;
           sessionRuntime = null;
+          retainedDrill = null;
           lastSnapshot = undefined;
           fs.rmSync(active, { force: true });
         }
@@ -377,6 +523,7 @@ function installCareerSession(electron, window, fs, path, cp, launch, rcon, leag
         lastRunning = !!sessionPid;
       }
       if (!sessionPid) return;
+      await verifyRetainedDrill?.();
       const catalogues = ['overhaul-tournament-titles.tsv', 'overhaul-case-catalog.tsv', 'overhaul-case-loot.tsv'];
       const currentStamp = catalogues.map(file => fs.statSync(path.join(folder, file),
         { throwIfNoEntry: false })?.mtimeMs || 0).join(':');
@@ -401,18 +548,30 @@ function installCareerSession(electron, window, fs, path, cp, launch, rcon, leag
                 if (result !== 'True') log('Switch to Hub: Windows did not grant focus.');
               }
             }
-            else if (['title','equip','case','open-container','open-container-native','preset','receipt','equip-receipt','favorite'].includes(action) && /^\d+$/.test(index || '')) {
-              const argument = action.startsWith('open-container') ? Number(favorite) : favorite === '1';
+            else if (['title','title-key','equip','case','open-container','open-container-native','preset','receipt','receipt-batch','equip-receipt','favorite','shop-credits','shop-buy','accept-friend','decline-friend'].includes(action) && /^\d+$/.test(index || '')) {
+              const numbered = action.startsWith('open-container') || action.startsWith('shop-');
+              const bulk = action === 'shop-buy' && /^(\d+):(\d{1,2})$/.exec(favorite || '');
+              const argument = bulk ? { revision: Number(bulk[1]), quantity: Number(bulk[2]) } :
+                numbered ? Number(favorite) : action === 'title-key' ? favorite : favorite === '1';
               const payload = JSON.stringify([action, Number(index), argument]);
               const result = await window.webContents.executeJavaScript('window.__rlcCareerGarage?.dispatch(...' + payload + ')');
               message = result || '';
               if (action === 'open-container-native')
                 log(message ? 'Open Drop rejected: ' + message : 'Open Drop accepted by the career inventory');
+              if (action === 'shop-buy')
+                log(message ? 'Career shop purchase rejected: ' + message : 'Career shop purchase saved');
             }
           }
         }
       }
       const snapshot = await window.webContents.executeJavaScript('window.__rlcCareerGarage?.snapshot() ?? []');
+      const zenRequest = snapshot.find(row => row[0] === 'friend-request' && row[2] === 'zen');
+      const zenFriend = snapshot.some(row => row[0] === 'career-friend' && row[2] === 'zen');
+      const zenStatus = zenRequest ? 'pending revision ' + zenRequest[3] : zenFriend ? 'accepted' : 'absent';
+      if (zenStatus !== zenSnapshotStatus) {
+        log('Career social snapshot: Zen ' + zenStatus);
+        zenSnapshotStatus = zenStatus;
+      }
       const lines = JSON.stringify([sessionPid, message, snapshot]);
       if (lines !== lastSnapshot || !fs.existsSync(active)) {
         const line = row => row.map(value => String(value ?? '').replace(/[\t\r\n]/g, ' ')).join('\t');

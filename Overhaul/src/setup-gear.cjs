@@ -59,10 +59,18 @@ function installSetupGear(engine,catalog) {
       club.rlcSetupMonth=month;
       const options=(club.playerIds||[]).flatMap(id=>catalog.flatMap(row=>{
         const next=owned(club,id,row[0])+1, model=row[3][next];
-        return model && model[3]<=club.budget*.07 ? [{id,key:row[0],next,cost:model[3]}] : [];
+        return model && model[3]<=club.budget*.07 ? [{id,key:row[0],next,cost:model[3],model}] : [];
       })).sort((a,b)=>a.next-b.next || a.cost-b.cost);
       const picked=options[0];
-      if (picked) buy(club,picked.id,picked.key,picked.next,picked.cost);
+      if (picked) {
+        buy(club,picked.id,picked.key,picked.next,picked.cost);
+        const name=engine.playerById(state,picked.id)?.name;
+        if (name) {
+          const item=picked.model.slice(0,2).join(' ');
+          engine.rlcNotifyPlayerCareer?.(state,club,'equipment',['Equipment purchase','Achat d’équipement'],
+            [`The club bought ${item} for ${name}.`, `Le club a acheté ${item} pour ${name}.`]);
+        }
+      }
     }
     return result;
   },advance);

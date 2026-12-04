@@ -72,6 +72,8 @@ class CareerSessionPlugin final : public BakkesMod::Plugin::BakkesModPlugin {
 public:
     void onLoad() override {
         folder_ = gameWrapper->GetDataFolder() / "rlcareermode";
+        cvarManager->registerCvar("rlc_legacy_switch_ready", "0", "Existing native Switch to Hub state",
+            false, false, 0, false, 0, false);
         life_ = std::make_shared<int>(0);
         std::weak_ptr<int> life = life_;
         gameWrapper->RegisterDrawable([this, life](CanvasWrapper canvas) {
@@ -111,6 +113,13 @@ public:
                     refresh();
                     switchToHub();
                 }
+                if (button == "OverhaulLiveSwitchToHub" && ownsMenuSession()) {
+                    auto ready = cvarManager->getCvar("rlc_native_switch_entry");
+                    if (ready && ready.getBoolValue()) {
+                        refresh();
+                        switchToHub();
+                    }
+                }
                 if (tracing()) trace(name, " button=" + nameId(params, 0));
             });
         for (const auto event : {"Function TAGame.GFxData_Training_TA.PlayFreeplayMap",
@@ -130,14 +139,12 @@ public:
                 const auto movie = readMemory<std::uintptr_t>(reinterpret_cast<std::uintptr_t>(params));
                 if (movie && *movie) {
                     traceMovieLoader("GFxShell.StartMovie", *movie);
-                    prepareNativeButton(*movie);
                 }
             });
         gameWrapper->HookEventWithCaller<ActorWrapper>(movieStart,
             [this, life](ActorWrapper caller, void*, std::string) {
                 if (!life.expired()) {
                     traceMovieLoader("GFxMoviePlayer.Start", caller.memory_address);
-                    prepareNativeButton(caller.memory_address);
                 }
             });
         gameWrapper->HookEventWithCallerPost<ActorWrapper>(movieStart,
@@ -183,6 +190,7 @@ public:
         restorePreview();
         life_.reset();
         cvarManager->removeNotifier("rlc_menu_trace");
+        cvarManager->removeCvar("rlc_legacy_switch_ready");
     }
 
 private:
@@ -467,6 +475,9 @@ private:
 
     void draw(CanvasWrapper canvas) {
         const bool sessionMenu = available();
+        auto legacy = cvarManager->getCvar("rlc_legacy_switch_ready");
+        const bool legacyReady = sessionMenu && nativeControlReady_;
+        if (legacy && legacy.getBoolValue() != legacyReady) legacy.setValue(legacyReady ? 1 : 0);
         if (importedMovieUntil_ && (nativeControlReady_ || !sessionMenu || GetTickCount64() >= importedMovieUntil_)) {
             const bool ready = nativeControlReady_ && sessionMenu;
             finishMovieSwap(ready);
@@ -545,15 +556,26 @@ private:
         backWas_ = back;
         switchKeyWas_ = switchKey;
         if (rootMenu && !expanded_) {
+            const auto nativeEntry = [this](const char* name) {
+                auto ready = cvarManager->getCvar(name);
+                return ready && ready.getBoolValue();
+            };
+            const bool careerShop = std::any_of(rows_.begin(), rows_.end(),
+                [](const GarageRow& row) { return row.category == "shop-credits"; });
+            if (careerShop && !nativeEntry("rlc_native_shop_entry") &&
+                button(40.f, screen.Y / scale - 551.f, 342.f, "ITEM SHOP")) {
+                cvarManager->executeCommand("rlc_probe_career_shop");
+                return;
+            }
             bool switchClicked = false;
-            if (!nativeControlReady_) {
-                constexpr float x = 33.f, width = 342.f, height = 48.f;
-                const float y = screen.Y / scale - 224.f;
+            if (!nativeControlReady_ && !nativeEntry("rlc_native_switch_entry")) {
+                constexpr float x = 40.f, width = 342.f, height = 40.f;
+                const float y = screen.Y / scale - (careerShop ? 601.f : 551.f);
                 const bool hover = mx >= x && mx < x + width && my >= y && my < y + height;
                 canvas.SetColor(hover ? 52 : 12, hover ? 56 : 14, hover ? 57 : 15, 220);
                 canvas.SetPosition(Vector2F{x * scale, y * scale});
                 canvas.FillBox(Vector2F{width * scale, height * scale});
-                text(x + 22, y + 14, "SWITCH TO HUB");
+                text(x + 12, y + 11, "SWITCH TO HUB");
                 switchClicked = hover && clicked;
             }
             if (switchClicked || switchPressed) {

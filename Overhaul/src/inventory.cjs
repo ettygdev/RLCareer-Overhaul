@@ -1,12 +1,13 @@
 'use strict';
 
-function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThumbnails, titleCatalog) {
+function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThumbnails, titleCatalog, shopDefaults) {
   if (!engine?.setDayNote || !engine.matchTitleLines || !engine.sideLineup || !engine.teamById ||
       !locker?.encode || !titles?.choices || !rcon?.send) return 'waiting-engine';
   if (engine.setDayNote.rlcInventory) return 'already-installed';
 
   const prices = { decal: 350, wheels: 450, boost: 500, antenna: 100, topper: 180,
     finish: 140, accent: 140, engine: 180, trail: 250, goal: 750, anthem: 200 };
+  const maxDropPurchaseQuantity = 99;
   const price = (slot, id) => slot === 'boost' && id === 32 ? 2400 : prices[slot];
   const record = state => state.rlcInventory ||= {
     owned: {}, active: 0,
@@ -59,6 +60,25 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
   ]);
   const excludedContainer = (id, label) => excludedContainerIds.has(id) ||
     (typeof label === 'string' && /^accolade\b/i.test(label.trim()));
+  const dropShop = [
+    [5302, 'Sport Drop', 100], [5301, 'Special Drop', 200], [5303, 'Deluxe Drop', 300],
+    [5300, 'Import Drop', 500], [5299, 'Exotic Drop', 800], [5298, 'Black Market Drop', 1200]
+  ].map(([id, label, cost], index) => {
+    const rarity = index + 1;
+    const tiers = rarity === 1 ? [1, 2] : rarity === 6 ? [6] : [rarity - 1, rarity, rarity + 1];
+    return { id, label, cost, tiers };
+  });
+  const shopDropById = new Map(dropShop.map(drop => [drop.id, drop]));
+  const shopDropRewards = [
+    ['body', 0, [22, 30]], ['wheels', 0, [386]], ['boost', 0, [36, 63]],
+    ['topper', 1, [233, 235, 239, 240, 242, 243, 742, 743, 745, 748, 789, 2464]],
+    ['decal', 2, [1048, 1102, 1130, 1442, 1453, 1456, 1520, 1532, 1545, 1562, 1593]],
+    ['wheels', 3, [1423, 1945, 1950, 2819]], ['boost', 3, [45, 62, 405, 1093]], ['decal', 3, [1052, 1079, 1131, 1561]],
+    ['body', 4, [1018, 1159, 1295, 1416, 1568, 4284]], ['boost', 4, [1092, 1542, 1552, 1584, 2837, 2899, 2904, 3331]],
+    ['wheels', 5, [517, 731, 820, 1580, 1625, 1627, 1661, 2614]],
+    ['decal', 6, [1435, 1437, 1438, 1578, 2966, 3239, 4989]], ['goal', 6, [2044, 2355]],
+  ];
+  const hasContainerHash = entry => Number.isSafeInteger(entry?.hash) && entry.hash > 0 && entry.hash <= 0xFFFFFFFF;
   function readSessionContainers() {
     if (process.env.RLC_SESSION_TEST !== '1' || !process.env.APPDATA) return null;
     try {
@@ -81,6 +101,23 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
         : null;
     } catch { return null; }
   }
+  function catalogueRewards(groups) {
+    const catalogue = locker.items?.() || {};
+    const products = new Map();
+    let complete = true;
+    for (const [slot, quality, ids] of groups) {
+      const byId = new Map((catalogue[slot] || []).map(([id, name]) => [id, name]));
+      for (const product of ids) {
+        const label = byId.get(product);
+        if (!label || products.has(product)) {
+          complete = false;
+          continue;
+        }
+        products.set(product, { key: (slot === 'body' ? 'loot' : slot) + ':' + product, product, quality, label });
+      }
+    }
+    return { products, complete };
+  }
   function goldenEgg18Pool() {
     // The original Golden Egg draws from Champions 1-4. The fallback covers
     // the base products; a native table, when available, takes priority.
@@ -96,17 +133,7 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
       ['wheels', 5, [517,820,731,818,819,822,1580,1581]],
       ['decal', 6, [1438,1437,1436,1435,1577,1578]]
     ];
-    const pool = new Map();
-    const catalogue = locker.items?.() || {};
-    for (const [slot, quality, ids] of groups) {
-      const byId = new Map((catalogue[slot] || []).map(([id, name]) => [id, name]));
-      for (const product of ids) {
-        const label = byId.get(product);
-        if (!label || pool.has(product)) return null;
-        pool.set(product, { key: (slot === 'body' ? 'loot' : slot) + ':' + product, product, quality, label });
-      }
-    }
-    return pool;
+    return catalogueRewards(groups);
   }
   function readContainerLoot() {
     const pools = new Map();
@@ -115,21 +142,24 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
       const file = path.join(process.env.APPDATA, 'bakkesmod', 'bakkesmod', 'data', 'rlcareermode',
         'overhaul-case-loot.tsv');
       const input = fs.readFileSync(file, 'utf8');
-      if (input.length > 2_000_000) return pools;
       const slots = new Map(locker.SLOTS.map(slot => [slot.index, slot.key]));
-      for (const line of input.split(/\r?\n/)) {
+      for (const line of input.length <= 2_000_000 ? input.split(/\r?\n/) : []) {
         const [rawCase, rawProduct, rawQuality, rawSlot, label, extra] = line.split('\t');
         if (extra !== undefined || !/^\d{1,8}$/.test(rawCase) || !/^\d{1,8}$/.test(rawProduct) ||
             !/^[0-9]$/.test(rawQuality) || !/^\d{1,2}$/.test(rawSlot) || !label || label.length > 240) continue;
         const [id, product, quality, slot] = [rawCase, rawProduct, rawQuality, rawSlot].map(Number);
-        if (id <= 0 || product <= 0 || id === product || slot === 11) continue;
+        if (id <= 0 || product <= 0 || id === product || slot === 11 || shopDropById.has(product) ||
+            shopDropById.has(id)) continue;
         if (!pools.has(id)) pools.set(id, new Map());
         pools.get(id).set(product, { key: (slots.get(slot) || 'loot') + ':' + product, product, quality, label });
       }
     } catch { /* The offline session may have no native drop table. */ }
-    if (!pools.has(3049)) {
-      const fallback = goldenEgg18Pool();
-      if (fallback) pools.set(3049, fallback);
+    const champions = goldenEgg18Pool();
+    if (champions.complete && !pools.has(3049)) pools.set(3049, champions.products);
+    const { products } = catalogueRewards(shopDropRewards);
+    for (const drop of dropShop) {
+      const entries = [...products].filter(([, item]) => drop.tiers.includes(item.quality));
+      if (entries.length) pools.set(drop.id, new Map(entries));
     }
     return pools;
   }
@@ -173,8 +203,188 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
     ...starters, ...earned(state).filter(title => !tournamentTitle(title.id) || title.kind !== 'catalog')
       .map(title => ({ ...title, group: 'earned' })), ...tournamentCatalog(state)
   ].map(title => [title.key, title])).values()];
-  const clubOf = state => engine.isPlayerCareer?.(state) ? null : engine.teamById(state, state.userTeamId);
+  const fundsOf = state => {
+    if (engine.isPlayerCareer?.(state)) {
+      return { personal: true, balance: Number.isFinite(state.wallet?.balance) ? state.wallet.balance : 0 };
+    }
+    const club = engine.teamById(state,state.userTeamId);
+    return Number.isFinite(club?.budget) ? { personal:false, balance:club.budget, club } : null;
+  };
   const fail = (en, fr) => ({ ok: false, error: en, inventoryFrench: fr });
+  const insufficientFunds = funds => funds?.personal
+    ? fail('Insufficient personal funds.', 'Solde personnel insuffisant.')
+    : fail('Insufficient club budget.', 'Budget du club insuffisant.');
+  const creditPack = { amount: 1000, budgetCost: 1000 };
+  const shopDay = 86400;
+  const excludedShopIds = new Set([32]);
+  // These widely available variants are included in the offline catalogue.
+  const shopPaints = new Map([
+    [1580, [1, 2, 4, 5, 7, 8, 9, 10, 11, 12, 13]], // Zomba
+    [4284, [1, 2, 4, 5, 7, 8, 9, 10, 11, 12, 13]], // Fennec
+    [1950, [1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13]], // Yuzo
+    [62, [1, 2, 4, 5, 7, 8, 9, 11, 12, 13]], // Sparkles
+  ]);
+  function crateRewardPaints(product) {
+    try {
+      const file = path.join(process.env.APPDATA, 'bakkesmod', 'bakkesmod', 'data', 'rlcareermode',
+        'overhaul-case-paints.tsv');
+      const input = fs.readFileSync(file, 'utf8');
+      if (input.length && input.length <= 1_000_000) {
+        const prefix = product + '\t';
+        const colors = input.split(/\r?\n/).find(line => line.startsWith(prefix));
+        return [...new Set((colors?.slice(prefix.length).split(',') || []).map(Number))]
+          .filter(paint => Number.isInteger(paint) && paint >= 1 && paint <= 13 && locker.PAINTS[paint]);
+      }
+    } catch { /* Catalogue flags arrive with the local Rocket League session. */ }
+    return shopPaints.get(product) || [];
+  }
+  const shopPrices = { ...prices, body: 800 };
+  let shopPool;
+  const shopDirectory = () => process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'RLCareer-Overhaul');
+  let shopConfigText;
+  let shopConfig = [];
+  function resolveShopOffer(slot, id, paint = 0, cost = shopPrices[slot]) {
+    if (!Object.hasOwn(shopPrices, slot) || !Number.isInteger(id) || id < 1 || id > 65535 ||
+        !Number.isInteger(paint) || paint < 0 || (paint && (!locker.PAINTS[paint] || !shopPaints.get(id)?.includes(paint))) ||
+        !Number.isInteger(cost) || cost < 1 || cost > 10000 || excludedShopIds.has(id)) return null;
+    const list = slot === 'body' ? slot : locker.SLOT_BY_KEY[slot]?.list;
+    const item = list && locker.itemIn(list, id);
+    if (!item || /alpha reward|beta reward|gold rush|goldstone|gold cap|gold nugget|white hat|rocket league champion|season \d+ reward|^default$/i.test(item[1])) return null;
+    const baseKey = (slot === 'body' ? 'loot' : slot) + ':' + id;
+    return { slot, id, paint, cost, baseKey, key: paint ? baseKey + ':' + paint : baseKey,
+      label: paint ? item[1] + ' (' + locker.PAINTS[paint] + ')' : item[1] };
+  }
+  const textField = (text, max) => typeof text === 'string' && !/[\x00-\x1f]/.test(text) &&
+    text.trim().length <= max ? text.trim() : '';
+  function resolveShopBundle(entry) {
+    const label = textField(entry?.name, 48);
+    if (!label || !Number.isInteger(entry.id) || entry.id < 1 || entry.id >= 8192 ||
+        !Number.isInteger(entry.cost) || entry.cost < 1 || entry.cost > 10000 ||
+        !Array.isArray(entry.items) || entry.items.length < 2 || entry.items.length > 8) return null;
+    const items = entry.items.map(item => resolveShopOffer(item?.slot, item?.id, item?.paint));
+    if (items.some(item => !item) || new Set(items.map(item => item.id * 32 + item.paint)).size !== items.length)
+      return null;
+    return { id: entry.id, label, description: textField(entry.description, 140), cost: entry.cost, paint: 0,
+      items, contents: items.map(item => item.id + ':' + item.paint).join(',') };
+  }
+  function readShopTabs(data, used) {
+    return (Array.isArray(data?.tabs) ? data.tabs : []).slice(0, 4).flatMap(tab => {
+      const name = textField(tab?.name, 32);
+      if (!name || used.has(name.toLowerCase())) return [];
+      const bundle = tab.type === 'bundle';
+      const unique = new Map();
+      for (const entry of (Array.isArray(tab.offers) ? tab.offers : []).slice(0, 8)) {
+        const offer = bundle ? resolveShopBundle(entry) : resolveShopOffer(entry?.slot, entry?.id, entry?.paint, entry?.cost);
+        if (offer) unique.set(bundle ? offer.id : offer.id * 32 + offer.paint, offer);
+      }
+      if (!unique.size) return [];
+      used.add(name.toLowerCase());
+      return [{ name, bundle, offers: [...unique.values()] }];
+    });
+  }
+  const reservedShopTabs = ['career shop', 'item shop', 'drops'];
+  const defaultTabs = readShopTabs(shopDefaults, new Set(reservedShopTabs));
+  function configuredShopTabs() {
+    const directory = shopDirectory();
+    let input = '';
+    try {
+      const file = directory && path.join(directory, 'career-shop.json');
+      if (file && fs.statSync(file).size <= 32768) input = fs.readFileSync(file, 'utf8');
+    } catch {}
+    if (input === shopConfigText) return shopConfig;
+    shopConfigText = input;
+    try {
+      const used = new Set([...reservedShopTabs, ...defaultTabs.map(tab => tab.name.toLowerCase())]);
+      shopConfig = readShopTabs(JSON.parse(input), used);
+    } catch { shopConfig = []; }
+    return shopConfig;
+  }
+  function sampleShopOffers(pool, count, seed, excluded = new Set()) {
+    const remaining = pool.filter(offer => !excluded.has(offer.key));
+    const result = [];
+    while (result.length < count && remaining.length) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const index = Math.floor(seed / 0x100000000 * remaining.length);
+      result.push(remaining[index]);
+      remaining[index] = remaining.at(-1);
+      remaining.pop();
+    }
+    return result;
+  }
+  function eligibleShopItems() {
+    if (shopPool) return shopPool;
+    const lists = locker.items();
+    shopPool = [...new Map(Object.keys(shopPrices).filter(slot => slot !== 'accent').flatMap(slot => {
+      const list = slot === 'body' ? slot : locker.SLOT_BY_KEY[slot]?.list;
+      return (lists[list] || []).flatMap(([id]) => [0, ...(shopPaints.get(id) || [])]
+        .map(paint => resolveShopOffer(slot, id, paint, shopPrices[slot] + (paint ? 200 : 0))).filter(Boolean));
+    }).map(offer => [offer.key, offer])).values()];
+    const directory = shopDirectory();
+    if (directory) try {
+      fs.mkdirSync(directory, { recursive: true });
+      const rows = shopPool.map(({ slot, id, paint, cost, label }) => ({ slot, id, paint, cost, label }));
+      fs.writeFileSync(path.join(directory, 'career-shop-catalog.json'), JSON.stringify(rows, null, 2) + '\n');
+    } catch {}
+    return shopPool;
+  }
+  const nonnegative = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
+  function ownsShopItem(inventory, item) {
+    const identity = item.id + (item.paint ? ':' + item.paint : '');
+    return !!(inventory.owned[item.key] || inventory.owned['loot:' + identity] ||
+      (item.slot === 'finish' && inventory.owned['accent:' + identity]) ||
+      (item.slot === 'accent' && inventory.owned['finish:' + identity]));
+  }
+  function purchaseReceipt(inventory, product, label, paint = 0) {
+    const receipts = inventory.purchaseReceipts ||= [];
+    inventory.lastPurchaseReceipt = nonnegative(inventory.lastPurchaseReceipt) + 1;
+    const receipt = { number: inventory.lastPurchaseReceipt, product, label, ...(paint ? { paint } : {}) };
+    receipts.push(receipt);
+    return receipt;
+  }
+  function debit(state, funds, cost, note) {
+    if (funds.personal) {
+      (state.wallet ||= {}).balance = funds.balance - cost;
+      return;
+    }
+    funds.club.budget -= cost;
+    if (!Array.isArray(state.ledger)) state.ledger = [];
+    state.ledger.push({ date: state.currentDate, kind:'cosmetic', amount: -cost, note });
+    if (state.ledger.length > 600) state.ledger.splice(0, state.ledger.length - 600);
+  }
+  function shopSnapshot(state, inventory) {
+    const funds = process.env.RLC_SESSION_TEST === '1' ? fundsOf(state) : null;
+    if (!funds) return null;
+    const pool = eligibleShopItems();
+    const day = Math.floor(Date.now() / (shopDay * 1000));
+    const period = Math.floor(day / 2);
+    const rotation = sampleShopOffers(pool, 2, (period ^ 0x5bad690d) >>> 0);
+    const painted = sampleShopOffers(pool.filter(offer => offer.paint), 1, (day ^ 0x832f7ed4) >>> 0,
+      new Set(rotation.map(offer => offer.key)));
+    const daily = [...painted, ...sampleShopOffers(pool, 6 - painted.length, (day ^ 0xb21ad496) >>> 0,
+      new Set([...rotation, ...painted].map(offer => offer.key)))];
+    const stock = new Map((inventory.testContainers || []).map(container => [container.id, container]));
+    const drops = dropShop.flatMap(({ id, cost }) => {
+      const entry = stock.get(id);
+      if (!hasContainerHash(entry) || !inventory.containerLootAvailable?.includes(id)) return [];
+      return [{ id, label: entry.label, paint: 0, cost, container: true, stock: nonnegative(entry.quantity) }];
+    });
+    const sections = [{ name: 'Item Shop', offers: [
+      ...rotation.map(offer => ({ ...offer, featured: true, expires: (period * 2 + 2) * shopDay })),
+      ...daily.map(offer => ({ ...offer, expires: (day + 1) * shopDay })),
+    ] }, ...defaultTabs, ...configuredShopTabs(), ...(drops.length ? [{ name: 'Drops', offers: drops }] : [])];
+    const offers = sections.flatMap((section, tab) => section.offers.map(offer => ({
+      ...offer, tab, code: section.bundle ? 33554432 + tab * 8192 + offer.id : tab * 2097152 + offer.id * 32 + offer.paint,
+      owned: !offer.container && (offer.items || [offer]).every(item => ownsShopItem(inventory, item))
+    })));
+    return {
+      revision: nonnegative(inventory.shopRevision),
+      credits: nonnegative(inventory.shopCredits),
+      budget: Math.floor(funds.balance),
+      personal: funds.personal,
+      pack: creditPack,
+      offers, tabs: sections.map(section => section.name), bundleTabs: sections.map(section => !!section.bundle), day,
+    };
+  }
   const isColor = value => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
   const originalNote = engine.setDayNote;
   let body = 0;
@@ -182,7 +392,7 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
     if (!Number.isSafeInteger(receipt?.product) || receipt.product < 1) return null;
     return locker.SLOTS.find(slot => {
       if (!Object.hasOwn(prices, slot.key)) return false;
-      const owned = inventory.owned[slot.key + ':' + receipt.product];
+      const owned = inventory.owned[slot.key + ':' + receipt.product + (receipt.paint ? ':' + receipt.paint : '')];
       if (owned !== true && !(Number.isSafeInteger(owned) && owned > 0)) return false;
       const item = locker.itemIn(slot.list, receipt.product);
       return item && (slot.key !== 'decal' || !item[2] || Number(item[2]) === body);
@@ -199,7 +409,8 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
     if (action.type === 'thumbnails') {
       if (typeof loadThumbnails === 'function' && Array.isArray(action.ids)) {
         const ids = [...new Set(action.ids.slice(0, 12))].filter(id =>
-          Number.isSafeInteger(id) && id > 0 && locker.SLOTS.some(slot => locker.itemIn(slot.list, id)));
+          Number.isSafeInteger(id) && id > 0 &&
+          (locker.itemIn('body', id) || locker.SLOTS.some(slot => locker.itemIn(slot.list, id))));
         void loadThumbnails(ids);
       }
       return { ok: false, inventoryThumbnailsRequested: true };
@@ -218,6 +429,8 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
     const item = slot && Number.isSafeInteger(action.id) ? locker.itemIn(slot.list, action.id) : null;
     switch (action.type) {
       case 'open': {
+        const social = inventory.social ||= { requests: [], friends: [] };
+        social.requests = social.requests.filter(entry => entry.id !== 'zen' || entry.status !== 'pending' || entry.revision > 0);
         const containers = readSessionContainers();
         if (containers) {
           const prior = new Map((inventory.testContainers || []).map(entry => [entry.id, entry.quantity]));
@@ -229,6 +442,13 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
             !excludedContainer(entry.id, entry.label));
         }
         const pools = readContainerLoot();
+        if (process.env.RLC_SESSION_TEST === '1') {
+          const known = new Map((inventory.testContainers || []).map(entry => [entry.id, entry]));
+          for (const { id, label } of dropShop) {
+            if (pools.has(id) && !known.has(id)) known.set(id, { id, label, quantity: 0 });
+          }
+          inventory.testContainers = [...known.values()];
+        }
         inventory.containerLootAvailable = [...pools.keys()];
         inventory.containerPreview = Object.fromEntries([...pools].map(([id, pool]) =>
           [id, [...new Map([...pool.values()].map(item => [item.quality, item.product]))]
@@ -243,6 +463,26 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
         inventory.prices = { ...prices, 'boost:32': price('boost', 32) };
         break;
       }
+      case 'accept-friend':
+      case 'decline-friend': {
+        const social = inventory.social;
+        const request = social?.requests?.find(entry => entry.id === action.id && entry.status === 'pending');
+        if (!request) return fail('This request is no longer pending.', 'Cette demande n’est plus en attente.');
+        request.status = action.type === 'accept-friend' ? 'accepted' : 'declined';
+        request.resolved = state.currentDate || null;
+        if (request.status === 'accepted' && !social.friends.some(friend => friend.id === request.id))
+          social.friends.push({ id: request.id, name: request.name, since: request.resolved });
+        break;
+      }
+      case 'resend-zen-request': {
+        const social = inventory.social ||= { requests: [], friends: [] };
+        const previous = social.requests.find(entry => entry.id === 'zen');
+        social.requests = social.requests.filter(entry => entry.id !== 'zen');
+        social.friends = social.friends.filter(entry => entry.id !== 'zen');
+        social.requests.push({ id: 'zen', name: 'Zen', status: 'pending', date: state.currentDate || null,
+          revision: nonnegative(previous?.revision) + 1 });
+        break;
+      }
       case 'open-container':
       case 'open-container-native': {
         if (process.env.RLC_SESSION_TEST !== '1' || !Number.isSafeInteger(action.id)) {
@@ -253,22 +493,24 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
           return fail('This container has already been opened.', 'Cette caisse a déjà été ouverte.');
         }
         const pool = readContainerLoot().get(container.id);
-        const reward = pool?.size ? drawContainerReward(pool) : null;
-        if (!reward) return fail('The item list for this crate is unavailable.', 'La liste des objets de cette caisse est indisponible.');
+        const drawn = pool?.size ? drawContainerReward(pool) : null;
+        if (!drawn) return fail('The item list for this crate is unavailable.', 'La liste des objets de cette caisse est indisponible.');
+        const paints = Math.random() < 0.25 ? crateRewardPaints(drawn.product) : [];
+        const paint = paints.length ? paints[Math.floor(Math.random() * paints.length)] : 0;
+        const reward = paint ? { ...drawn, key: drawn.key + ':' + paint,
+          label: drawn.label + ' (' + locker.PAINTS[paint] + ')', paint } : drawn;
         const owned = inventory.owned[reward.key];
         const copies = Number.isSafeInteger(owned) && owned > 0 ? owned : owned === true ? 1 : 0;
         container.quantity -= 1;
         inventory.owned[reward.key] = copies === 0 ? true : copies + 1;
-        if (!Object.hasOwn(prices, reward.key.split(':')[0])) {
+        if (paint || !Object.hasOwn(prices, reward.key.split(':')[0])) {
           const extras = inventory.extraLoot ||= {};
           extras[reward.key] = reward.label;
         }
         inventory.lastContainerOpening = { id: container.id, container: container.label, ...reward };
-        const receipts = inventory.purchaseReceipts ||= [];
-        inventory.lastPurchaseReceipt = (Number.isSafeInteger(inventory.lastPurchaseReceipt) ? inventory.lastPurchaseReceipt : 0) + 1;
-        receipts.push({ number: inventory.lastPurchaseReceipt, product: reward.product, label: reward.label });
+        const receipt = purchaseReceipt(inventory, reward.product, reward.label, paint);
         if (action.type === 'open-container-native') {
-          receipts.at(-1).container = container.id;
+          receipt.container = container.id;
         }
         break;
       }
@@ -291,18 +533,64 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
         const key = slot.key + ':' + item[0];
         if (inventory.owned[key]) break;
         const cost = price(slot.key, item[0]);
-        const club = clubOf(state);
-        if (!club) return fail('Club purchases are only available in manager careers.', 'Les achats du club sont réservés aux carrières manager.');
-        if (!Number.isFinite(club.budget) || club.budget < cost) return fail('Insufficient club budget.', 'Budget du club insuffisant.');
-        club.budget -= cost;
-        if (!Array.isArray(state.ledger)) state.ledger = [];
-        state.ledger.push({ date: state.currentDate, kind: 'cosmetic', amount: -cost, note: item[1] });
-        if (state.ledger.length > 600) state.ledger.splice(0, state.ledger.length - 600);
+        const funds = fundsOf(state);
+        if (!funds || funds.balance < cost) return insufficientFunds(funds);
+        debit(state, funds, cost, item[1]);
         inventory.owned[key] = true;
-        const receipts = inventory.purchaseReceipts ||= [];
-        const previousReceipt = Number.isSafeInteger(inventory.lastPurchaseReceipt) ? inventory.lastPurchaseReceipt : 0;
-        inventory.lastPurchaseReceipt = previousReceipt + 1;
-        receipts.push({ number: inventory.lastPurchaseReceipt, product: item[0], label: item[1] });
+        purchaseReceipt(inventory, item[0], item[1]);
+        break;
+      }
+      case 'shop-credits':
+      case 'shop-buy': {
+        const shop = shopSnapshot(state, inventory);
+        if (!shop) return fail('Career shop unavailable.', 'Boutique de carrière indisponible.');
+        if (action.revision !== shop.revision) {
+          return fail('The shop changed. Choose the offer again.', 'La boutique a changé. Sélectionne à nouveau l’offre.');
+        }
+        if (action.type === 'shop-credits') {
+          const funds = fundsOf(state);
+          if (!funds || funds.balance < creditPack.budgetCost) return insufficientFunds(funds);
+          if (!Number.isSafeInteger(shop.credits + creditPack.amount)) {
+            return fail('Credit limit reached.', 'Plafond de crédits atteint.');
+          }
+          debit(state, funds, creditPack.budgetCost, 'Career shop credits');
+          inventory.shopCredits = shop.credits + creditPack.amount;
+        } else {
+          const offer = shop.offers.find(entry => entry.code === action.offer && entry.id === action.id &&
+            entry.paint === action.paint && (entry.expires || 0) === action.expires && entry.cost === action.price &&
+            (entry.contents || '') === (action.contents || ''));
+          if (!offer || offer.owned) return fail('Offer unavailable.', 'Offre indisponible.');
+          const quantity = action.quantity ?? 1;
+          if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > (offer.container ? maxDropPurchaseQuantity : 1))
+            return fail('Invalid purchase quantity.', 'Quantité d’achat invalide.');
+          const total = offer.cost * quantity;
+          if (shop.credits < total) return fail('Insufficient career credits.', 'Crédits de carrière insuffisants.');
+          if (offer.container) {
+            const container = inventory.testContainers?.find(entry => entry.id === offer.id);
+            if (!hasContainerHash(container) || !Number.isSafeInteger(container.quantity) || container.quantity < 0 ||
+                container.quantity + quantity > 9999 || !readContainerLoot().get(offer.id)?.size)
+              return fail('Drop unavailable or stock limit reached.', 'Drop indisponible ou limite de stock atteinte.');
+            inventory.shopCredits = shop.credits - total;
+            container.quantity += quantity;
+            const batch = quantity > 1 ? nonnegative(inventory.lastPurchaseReceipt) + 1 : 0;
+            for (let index = 0; index < quantity; index++) {
+              const receipt = purchaseReceipt(inventory, offer.id, offer.label);
+              if (batch) receipt.batch = batch;
+            }
+            inventory.shopRevision = shop.revision + 1;
+            break;
+          }
+          inventory.shopCredits = shop.credits - offer.cost;
+          const batch = offer.items ? nonnegative(inventory.lastPurchaseReceipt) + 1 : 0;
+          for (const item of offer.items || [offer]) {
+            if (ownsShopItem(inventory, item)) continue;
+            inventory.owned[item.key] = true;
+            if (item.slot === 'body' || item.paint) (inventory.extraLoot ||= {})[item.key] = item.label;
+            const receipt = purchaseReceipt(inventory, item.id, item.label, item.paint);
+            if (batch) receipt.batch = batch;
+          }
+        }
+        inventory.shopRevision = shop.revision + 1;
         break;
       }
       case 'equip-receipt': {
@@ -316,9 +604,7 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
         const destination = receiptSlot(inventory, receipt);
         if (!destination) return fail('This reward cannot be equipped on the career preset.',
           'Ce gain ne peut pas être équipé sur le preset de carrière.');
-        if (preset.items[destination.key]?.id !== receipt.product) {
-          preset.items[destination.key] = { id: receipt.product, paint: 0 };
-        }
+        preset.items[destination.key] = { id: receipt.product, paint: receipt.paint || 0 };
         receipts.splice(index, 1);
         break;
       }
@@ -329,16 +615,31 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
         if (index >= 0) receipts.splice(index, 1);
         break;
       }
-      case 'equip':
-        if (!item || !inventory.owned[slot.key + ':' + item[0]]) return fail('Item not owned.', 'Objet non possédé.');
-        if (preset.items[slot.key]?.id !== item[0]) preset.items[slot.key] = { id: item[0], paint: 0 };
+      case 'ack-purchase-batch': {
+        if (!Number.isSafeInteger(action.batch) || action.batch < 1 ||
+            !Number.isSafeInteger(action.number) || action.number < action.batch ||
+            action.number - action.batch >= maxDropPurchaseQuantity ||
+            typeof action.all !== 'boolean') return fail('Invalid purchase receipt.', 'Reçu invalide.');
+        inventory.purchaseReceipts = (inventory.purchaseReceipts || []).filter(receipt =>
+          receipt.batch !== action.batch || (!action.all && receipt.number > action.number));
         break;
+      }
+      case 'equip': {
+        const paint = action.paint ?? 0;
+        if (!item || !Number.isInteger(paint) || paint < 0 || (paint && (!slot.paint || !locker.PAINTS[paint])) ||
+            !inventory.owned[slot.key + ':' + item[0] + (paint ? ':' + paint : '')])
+          return fail('Item not owned.', 'Objet non possédé.');
+        if (paint || action.paint === 0 || preset.items[slot.key]?.id !== item[0])
+          preset.items[slot.key] = { id: item[0], paint };
+        break;
+      }
       case 'favorite': {
-        if (!item || !inventory.owned[slot.key + ':' + item[0]] || typeof action.enabled !== 'boolean') {
+        const paint = action.paint || 0;
+        const key = item && slot.key + ':' + item[0] + (paint ? ':' + paint : '');
+        if (!item || !Number.isInteger(paint) || paint < 0 || !inventory.owned[key] || typeof action.enabled !== 'boolean') {
           return fail('Item not owned.', 'Objet non possédé.');
         }
         const favorites = inventory.favorites ||= {};
-        const key = slot.key + ':' + item[0];
         if (action.enabled) favorites[key] = true;
         else delete favorites[key];
         break;
@@ -400,6 +701,7 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
     }
     inventory.equippableReceipts = (inventory.purchaseReceipts || [])
       .filter(receipt => receiptSlot(inventory, receipt)).map(receipt => receipt.number);
+    inventory.shop = shopSnapshot(state, inventory);
     return { ok: true };
   };
   engine.setDayNote.rlcInventory = true;
@@ -421,7 +723,9 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
     const mayPlay = lineup?.fixture === fixture ? lineup.playing : fixture && !fixture.spectating;
     clearTournamentTitles(state.rlcInventory, tournamentAwards(state));
     const preset = state.rlcInventory?.presets?.[state.rlcInventory.active];
-    ticket = state.locker == null && fixture && !fixture.played && !fixture.spectating && mayPlay && preset
+    const playerPreset = engine.isPlayerCareer?.(state) && preset &&
+      (preset.title || Object.keys(preset.items || {}).length || Object.keys(preset.colors || {}).length);
+    ticket = (state.locker == null || playerPreset) && fixture && !fixture.played && !fixture.spectating && mayPlay && preset
       ? { fixture: fixture.id, preset } : null;
     prepared = null;
     const starter = ticket && [...starters, ...tournamentCatalog(state)].find(title => title.key === preset.title);

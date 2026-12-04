@@ -6,3 +6,4 @@ __pycache__/
 assets/*.wav
 assets/coach-portraits/*
 !assets/coach-portraits/sources.json
+Y-config.json

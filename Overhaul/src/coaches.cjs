@@ -136,6 +136,44 @@ function installCoaches(engine, catalog) {
     }
   }
 
+  function hire(state, staff, team, profile, seller, fee) {
+    const current = staff.clubs[team.id];
+    team.budget -= fee;
+    if (seller) {
+      if (Number.isFinite(seller.budget)) seller.budget += fee;
+      staff.clubs[seller.id] = null;
+      refresh(state, seller, null);
+    }
+    if (current) staff.moves.push({ date: state.currentDate, id: current, from: team.id, to: null, fee: 0 });
+    staff.clubs[team.id] = profile.id;
+    staff.moves.push({ date: state.currentDate, id: profile.id, from: seller?.id ?? null, to: team.id, fee });
+    refresh(state, team, profile);
+  }
+
+  function fillVacancies(state, staff) {
+    if (!staff || !engine.isPlayerCareer?.(state) || !engine.transferWindow(state)?.open ||
+        state.pendingMatch != null || state.liveGame) return;
+    const month = state.currentDate?.slice(0,7);
+    if (!month || staff.aiHiringMonth === month) return;
+    staff.aiHiringMonth = month;
+    const assigned = new Set(Object.values(staff.clubs));
+    const available = [...profiles.values()].filter(profile => !assigned.has(profile.id) &&
+      !own(staff.playerContracts,profile.id) && !profile.legacyOnly && !profile.external &&
+      Number.isFinite(profile.fee) && profile.fee >= 0);
+    available.sort((a,b) => b.mental - a.mental || a.fee - b.fee);
+    const clubs = state.teams.filter(club => club && !club.national && !staff.clubs[club.id] &&
+      club.playerIds?.length && club.budget >= 20000).sort((a,b) => b.budget - a.budget);
+    for (const club of clubs) {
+      const index = available.findIndex(profile => profile.fee <= club.budget * .12);
+      if (index < 0) continue;
+      const [profile] = available.splice(index,1);
+      hire(state,staff,club,profile,null,profile.fee);
+      engine.rlcNotifyPlayerCareer?.(state,club,'coach',['New coach','Nouveau coach'],
+        [`The club has hired ${profile.name} as coach.`, `Le club a recruté ${profile.name} comme coach.`]);
+    }
+    syncPlayerAvailability(state,staff);
+  }
+
   for (const name of ['migrateState', 'generateLeague', 'startNextSeason', 'advance', 'bestFreeAgent']) {
     const original = engine[name];
     if (typeof original !== 'function') continue;
@@ -143,7 +181,8 @@ function installCoaches(engine, catalog) {
       const simulate = name === 'advance' || name === 'startNextSeason' || name === 'bestFreeAgent';
       if (simulate) ensure(args[0]);
       const result = simulate ? withoutCoachingPlayers(original, this, args[0], args.slice(1)) : original.apply(this,args);
-      ensure(name === 'generateLeague' ? result : args[0]);
+      const staff = ensure(name === 'generateLeague' ? result : args[0]);
+      if (name === 'advance') fillVacancies(args[0],staff);
       return result;
     }, original);
   }
@@ -173,6 +212,7 @@ function installCoaches(engine, catalog) {
   if (typeof engine.runTraining === 'function' && typeof engine.trainingPlan === 'function') {
     const original = engine.runTraining;
     engine.runTraining = Object.assign(function (state, ...args) {
+      if (engine.isPlayerCareer?.(state)) return original.call(this,state,...args);
       const team = engine.teamById(state, state.userTeamId);
       const coach = coachFor(state, team);
       if (!coach) return original.call(this, state, ...args);
@@ -228,16 +268,7 @@ function installCoaches(engine, catalog) {
       !staff.moves.some(move => move.id === profile.id)) return reject('This coach is employed outside this career.');
     const fee = profile.fee * (seller ? 3 : 1);
     if (!Number.isFinite(team.budget) || team.budget < fee) return reject('The club budget cannot cover the fee.');
-    team.budget -= fee;
-    if (seller) {
-      if (Number.isFinite(seller.budget)) seller.budget += fee;
-      staff.clubs[seller.id] = null;
-      refresh(state, seller, null);
-    }
-    if (current) staff.moves.push({ date: state.currentDate, id: current, from: team.id, to: null, fee: 0 });
-    staff.clubs[team.id] = profile.id;
-    staff.moves.push({ date: state.currentDate, id: profile.id, from: seller?.id ?? null, to: team.id, fee });
-    refresh(state, team, profile);
+    hire(state,staff,team,profile,seller,fee);
     syncPlayerAvailability(state,staff);
     return { ok: true };
   }, originalNote, { rlcStaff: api });

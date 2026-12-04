@@ -19,6 +19,13 @@ function installModBadge(version, modifierExpected, modifierVersion) {
     document.documentElement.classList.toggle('rlc-combined-version', combined);
     const text = 'Overhaul v' + version + (combined ? ' + Modifier v' + (loaded || '?') : '');
     if (badge.textContent !== text) badge.textContent = text;
+    const inline = document.querySelector('[data-rlc-inline-versions]');
+    if (inline) {
+      const hubVersion = hub?.textContent?.trim();
+      const versions = [hubVersion ? 'Hub ' + hubVersion : '', text,
+        combined ? '' : modifier?.textContent?.trim()].filter(Boolean).join(' · ');
+      if (inline.textContent !== versions) inline.textContent = versions;
+    }
     const classes = 'version-label' + (hub?.classList.contains('version-label-frameless') ? ' version-label-frameless' : '');
     if (badge.className !== classes) badge.className = classes;
     const boxes = [hub, combined ? null : modifier].map(label => label?.getBoundingClientRect()).filter(box => box?.height);

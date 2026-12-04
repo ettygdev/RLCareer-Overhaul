@@ -2,27 +2,34 @@
 
 RLCareer Overhaul is Ettyg99’s Windows mod for **RL Career Hub**. Build a club, manage player development and play or watch career series in Rocket League with custom bots, broadcast overlays and an offline career garage.
 
-[Download v0.10.57](https://github.com/ettygdev/RLCareer-Overhaul/releases/tag/v0.10.57) · [Changelog](docs/releases/v0.10.57.md) · [Hub tour and full BO7](https://youtu.be/x7Wgc_EX07s) · [Source and build guide](Overhaul/) · [Report an issue](https://github.com/ettygdev/RLCareer-Overhaul/issues)
+[Download v0.11.16](https://github.com/ettygdev/RLCareer-Overhaul/releases/tag/v0.11.16) · [Changelog](docs/releases/v0.11.16.md) · [Hub tour and full BO7](https://youtu.be/x7Wgc_EX07s) · [Source and build guide](Overhaul/) · [Report an issue](https://github.com/ettygdev/RLCareer-Overhaul/issues)
 
-> **Career mode support.** Overhaul was designed and tested in **Manager Career**. **None of its features have been tested in Player Career**, and compatibility with that mode is not guaranteed. Please report any issues you encounter.
+> **Career mode support.** Overhaul was designed and tested in **Manager Career**. Player Career has received partial testing, and compatibility with that mode is not guaranteed. Please report any issues you encounter.
 >
-> **Case opening is a work in progress.** This release contains experimental career crate integration. Full case opening is planned for the next update.
+> **Case opening is a work in progress.** Supported career drops can be opened from Reward Items. The reward presentation is still experimental.
 
 ## Install on Windows
 
 1. Set up Rocket League, BakkesMod and RLBot in RL Career Hub.
 2. Close the Hub and Rocket League. Download **RLCareer-Overhaul.exe**, the only release asset.
 3. Put it beside **RL Career Hub.exe** and replace the previous Overhaul launcher if present. Start the Hub through **RLCareer-Overhaul.exe**. No separate add-on is required.
-4. Check for **Overhaul v0.10.57** in the Hub and load your Manager Career save.
+4. Check for **Overhaul v0.11.16** in the Hub and load your Manager Career save.
 
-The current release was developed against Hub **0.2.0-beta.35 and beta.36**, with the latest local match tests on beta.36. The launcher detects Hub builds at startup. Future Hub or Rocket League updates may change compatibility. When a compatible FilstaNet Modifier is already installed beside the Hub, the launcher can show it in the combined version badge. Epic players can configure the optional Steam Input proxy in **Settings → RLCareer Overhaul**.
+The current release targets Hub **v0.2.0-beta.36**. The launcher detects Hub builds at startup. Future Hub or Rocket League updates may change compatibility. When a compatible FilstaNet Modifier is already installed beside the Hub, the launcher can show it in the combined version badge. Epic players can configure the optional Steam Input proxy in **Settings → RLCareer Overhaul**.
+
+## Hub and career navigation
+
+- **Themes and layouts.** Choose Dark, Light, Colorful or Original. Overhaul layouts update Home, Squad, Season, Transfers and Office. Original restores the Hub layout and colors.
+- **Continue and Simulate Until.** Resume your latest save from the main menu. Set a stopping point from Advance and review outcomes in a dedicated recap.
+- **Player statistics.** Open Matches → Honours for league-wide totals, per-game averages and shooting accuracy, including simulated matches. Estimates and incomplete historical coverage are marked.
+- **Player Career.** Use Agency Quick Chat and manager updates, personal shop funds and the retained game session for training.
 
 ## Rocket League session and cosmetics
 
 - **Persistent game session.** Use **Start Rocket League** in the Hub to launch the offline game menu. Switch between the Hub and Rocket League while the game stays open. Play another fixture, even after simulating a series, using that fixture’s own opponents and bot lineup. Match cancellation and series completion can return to the game menu.
-- **Career garage and inventory.** Buy cosmetics with club funds, manage presets, choose paints and set car colors. During the offline Hub session, compatible career items can appear in the native Rocket League garage. Career presets are prepared before the match arena loads.
+- **Career garage and inventory.** Manage presets, choose paints and set car colors. Buy career credits using club funds in Manager Career or personal funds in Player Career. During the offline Hub session, compatible career items can appear in the native Rocket League garage. Career presets are prepared before the match arena loads.
 - **Titles.** Equip titles in the career, including supported tournament and RLCS awards. Existing game titles can use their native entries when available. Future RLCS seasons and repeat World Champion awards are part of the career catalogue.
-- **Reward Items preview.** Career case previews, the local reward flow and the reveal presentation are experimental. The full opening experience is planned for the next update. Career items, titles and test rewards are scoped to the offline career save.
+- **Career Item Shop and Reward Items.** Find rotating featured and daily offers, painted items, bundles and drops. Open supported drops from Reward Items. The reveal presentation is experimental.
 
 ## Club management
 
@@ -54,4 +61,4 @@ Please [report bugs on GitHub](https://github.com/ettygdev/RLCareer-Overhaul/iss
 
 The [source and build guide](Overhaul/) covers the launcher, Hub integration, BakkesMod plugins, RLBot behavior and tests. The release tag identifies the source snapshot. Experimental PPO training and model checkpoints are maintained separately.
 
-**Ettyg99** maintains Overhaul and plans to continue releasing fixes and new features. You can edit and republish the original source under the [MIT License](LICENSE) as long as you keep Ettyg99’s copyright credit and the license notice. External projects and media retain their own terms. See the [third-party notices](Overhaul/THIRD-PARTY.md).
+**Ettyg99** maintains Overhaul and plans to continue releasing fixes and new features. The [RLCareer Overhaul License](LICENSE) permits using this release and reading its source. Modification, redistribution and republication are prohibited. Earlier releases keep their own terms. See the [third-party notices](Overhaul/THIRD-PARTY.md).

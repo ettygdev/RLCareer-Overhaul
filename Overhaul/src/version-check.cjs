@@ -1,10 +1,13 @@
 'use strict';
 
 function compareVersions(a, b) {
-  const parse = value => /^v?(\d+)\.(\d+)\.(\d+)$/.exec(value || '')?.slice(1).map(Number);
+  const parse = value => {
+    const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?$/i.exec(value || '');
+    return match && [...match.slice(1,4).map(Number),match[4] === undefined ? Infinity : Number(match[4])];
+  };
   const left = parse(a), right = parse(b);
   if (!left || !right) return null;
-  for (let i = 0; i < 3; i++) if (left[i] !== right[i]) return Math.sign(left[i] - right[i]);
+  for (let i = 0; i < left.length; i++) if (left[i] !== right[i]) return left[i] > right[i] ? 1 : -1;
   return 0;
 }
 
@@ -27,7 +30,7 @@ async function latestCareerRelease(fetcher = fetch, readPrivateRelease) {
   return null;
 }
 
-async function installCareerUpdate(remote, installed, electron, window) {
+async function installCareerUpdate(remote, electron, window, reportError) {
   const repo = 'ettygdev/RLCareer-Overhaul';
   const name = 'RLCareer-Overhaul.exe';
   const fs = process.getBuiltinModule('fs');
@@ -43,20 +46,16 @@ async function installCareerUpdate(remote, installed, electron, window) {
     if (!response.ok) throw new Error('GitHub release unavailable.');
     const release = await response.json();
     const tag = release.tag_name;
+    if (window.isDestroyed()) return;
     if (!/^v?\d+\.\d+\.\d+$/.test(tag) || tag.replace(/^v/, '') !== remote ||
-        release.draft || release.prerelease || !fs.existsSync(destination) || window.isDestroyed()) return;
+        release.draft || release.prerelease) throw new Error('The published release has changed.');
+    if (!fs.existsSync(destination)) throw new Error('The local Overhaul launcher was not found.');
     const asset = release.assets?.find(item => item.name === name);
     const url = 'https://github.com/' + repo + '/releases/download/' + tag + '/' + name;
     if (asset?.browser_download_url !== url || !/^sha256:[a-f0-9]{64}$/i.test(asset.digest || '') ||
         !Number.isSafeInteger(asset.size) || asset.size <= 0 || asset.size > 300 * 1024 * 1024) {
       throw new Error('The release is missing a verifiable Windows executable.');
     }
-    const choice = await electron.dialog.showMessageBox(window, {
-      title: 'RLCareer Overhaul', message: 'Update to v' + remote + '?',
-      detail: 'Installed version v' + installed + '. The Hub will restart after installation.',
-      buttons: ['Download and install', 'Later'], defaultId: 1, cancelId: 1, noLink: true
-    });
-    if (choice.response !== 0 || window.isDestroyed()) return;
     const download = await fetch(url, { signal: AbortSignal.timeout(300000) });
     if (!download.ok || !download.body) throw new Error('Download unavailable.');
     const hash = crypto.createHash('sha256');
@@ -100,10 +99,7 @@ async function installCareerUpdate(remote, installed, electron, window) {
     temporary = undefined;
     electron.app.quit();
   } catch (error) {
-    if (!window.isDestroyed()) await electron.dialog.showMessageBox(window, {
-      type: 'warning', title: 'RLCareer Overhaul', message: 'Update could not be installed',
-      detail: error.message, buttons: ['OK']
-    });
+    if (!window.isDestroyed()) await reportError(error.message);
   } finally {
     if (temporary) await fs.promises.unlink(temporary).catch(() => {});
   }
@@ -139,25 +135,79 @@ function modifierFileVersion(bytes, inflate) {
   return null;
 }
 
-function showVersionNotice(dialog, window, version, remote, hasModifier, modifier, comparison) {
-  if (window.isDestroyed() || window.__rlcVersionNoticeShown) return;
-  const supported = '0.11.5';
-  const lines = [];
+function versionNotices(version, remote, hub, hasModifier, modifier, comparison = compareVersions) {
+  const supported = '0.14.0';
+  const testedHub = '0.2.0-beta.36';
+  const notices = [];
   if (remote && comparison(version, remote) === -1) {
-    lines.push('RLCareer Overhaul : v' + version + ' installée, v' + remote + ' publiée sur GitHub.');
+    notices.push({type:'update',current:version,available:remote});
   }
-  if (hasModifier && ![supported, '0.11.4', '0.10.0', '0.8.0'].includes(modifier)) {
-    lines.push(modifier
-      ? 'Modifier FilstaNet : v' + modifier + ' installée, v' + supported + ' attendue pour ce lanceur.'
-      : 'La version du Modifier FilstaNet installé est inconnue. Version attendue : v' + supported + '.');
+  if (hasModifier && ![supported,'0.11.5','0.11.4','0.10.0','0.8.0'].includes(modifier)) {
+    notices.push({type:'modifier',current:modifier,tested:supported});
   }
-  if (!lines.length) return;
-  window.__rlcVersionNoticeShown = true;
-  if (hasModifier) lines.push('Les deux mods peuvent rencontrer des problèmes si leurs versions ne correspondent pas.');
-  void dialog.showMessageBox(window, {
-    type: 'warning', title: 'RLCareer Overhaul', message: 'Vérification des versions',
-    detail: lines.join('\n\n'), buttons: ['Continuer'], noLink: true
-  }).catch(() => {});
+  if (comparison(hub,testedHub) === 1) notices.push({type:'hub',current:hub,tested:testedHub});
+  return notices;
 }
 
-module.exports = { installCareerUpdate, compareVersions, latestCareerRelease, modifierFileVersion, showVersionNotice };
+function showVersionNotice(notice) {
+  const fr = /^fr\b/i.test(document.documentElement.lang);
+  const v = value => 'v' + String(value).replace(/^v/i,'');
+  const copy = {
+    update: fr ? ['Mise à jour Overhaul', v(notice.available) + ' est disponible. Version installée ' + v(notice.current) + '. Le Hub redémarrera après l’installation.']
+      : ['Overhaul update', v(notice.available) + ' is available. Installed version ' + v(notice.current) + '. The Hub restarts after installation.'],
+    modifier: fr ? ['Version du Modifier différente', 'FilstaNet ' + (notice.current ? v(notice.current) : 'de version inconnue') + '. Version de référence ' + v(notice.tested) + '.']
+      : ['Modifier version differs', 'FilstaNet ' + (notice.current ? v(notice.current) : 'version unknown') + '. Reference version ' + v(notice.tested) + '.'],
+    hub: fr ? ['Version du Hub non testée', 'RL Career Hub ' + v(notice.current) + ' dépasse la dernière version testée avec Overhaul (' + v(notice.tested) + ').']
+      : ['Untested Hub version', 'RL Career Hub ' + v(notice.current) + ' is newer than the last version tested with Overhaul (' + v(notice.tested) + ').'],
+    error: [fr ? 'Échec de la mise à jour' : 'Update failed', notice.message]
+  }[notice.type];
+  if (!copy) return false;
+  let stack = document.getElementById('rlc-version-notices');
+  if (!stack) {
+    stack = document.createElement('aside');
+    stack.id = 'rlc-version-notices';
+    stack.setAttribute('aria-live','polite');
+    const style = document.createElement('style');
+    style.textContent = `
+      #rlc-version-notices{position:fixed;inset:clamp(74px,10vh,125px) 20px auto auto;z-index:150;
+        width:min(430px,calc(100vw - 40px));max-height:70vh;overflow:auto;display:grid;gap:8px}
+      #rlc-version-notices:empty{display:none}
+      #rlc-version-notices section{padding:14px 16px;background:var(--panel,#233144);color:var(--text,#edf3f8);
+        border:1px solid var(--rule,#415268);border-inline-start:3px solid var(--gold,#efc37a);border-radius:6px;box-shadow:0 10px 24px #0005}
+      #rlc-version-notices [data-version-type="update"]{border-inline-start-color:var(--accent,#92c8ed)}
+      #rlc-version-notices h2{font-size:1rem;margin:0 0 5px}
+      #rlc-version-notices p{font-size:.87rem;line-height:1.45;margin:0}
+      #rlc-version-notices .btnrow{margin-top:10px;display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}
+    `;
+    document.head.append(style);
+    document.body.append(stack);
+  }
+  if ([...stack.children].some(card => card.dataset.versionType === notice.type)) return false;
+  const card = document.createElement('section');
+  card.dataset.versionType = notice.type;
+  const title = document.createElement('h2');
+  const message = document.createElement('p');
+  const actions = document.createElement('div');
+  title.textContent = copy[0];
+  message.textContent = copy[1];
+  actions.className = 'btnrow';
+  card.append(title,message,actions);
+  stack.append(card);
+  return new Promise(resolve => {
+    const add = (label,accept) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn sm ' + (accept ? 'primary' : 'ghost');
+      button.textContent = label;
+      button.addEventListener('click',() => {
+        card.remove();
+        resolve(accept);
+      },{once:true});
+      actions.append(button);
+    };
+    if (notice.type === 'update') add(fr ? 'Installer et redémarrer' : 'Install and restart',true);
+    add(notice.type === 'update' ? (fr ? 'Plus tard' : 'Later') : (fr ? 'Fermer' : 'Dismiss'),false);
+  });
+}
+
+module.exports = { installCareerUpdate, compareVersions, latestCareerRelease, modifierFileVersion, versionNotices, showVersionNotice };

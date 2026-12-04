@@ -1,6 +1,6 @@
 'use strict';
 
-function installInventoryUi(sessionTest = false) {
+function installInventoryUi(sessionTest = false, showInventoryTab = false) {
   if (window.__rlcInventoryUi) return 'already-installed';
   if (typeof topbarHtml !== 'function' || typeof tabInnerHtml !== 'function' ||
       typeof window.hub?.setDayNote !== 'function' || typeof window.hub?.lockerItems !== 'function') return 'waiting-renderer';
@@ -31,7 +31,8 @@ function installInventoryUi(sessionTest = false) {
   const current = () => S?.career?.rlcInventory;
   const profileKey = () => S?.saveId ?? S?.career?.userPlayerId;
   const preset = () => current()?.presets?.[current().active];
-  const clubBudget = () => typeof isPlayerMode === 'function' && isPlayerMode() ? null :
+  const personal = () => (typeof isPlayerMode === 'function' && isPlayerMode()) || S?.career?.mode === 'player';
+  const availableFunds = () => personal() ? S?.career?.wallet?.balance ?? S?.player?.shop?.balance ?? null :
     S?.career?.teams?.find(team => team.id === S.career.userTeamId)?.budget ?? null;
   const bucket = key => catalog?.slots?.[catalog.order?.find(item => item.key === key)?.list] || [];
   const itemName = (key, id) => bucket(key).find(row => row[0] === id)?.[1] || '';
@@ -114,7 +115,7 @@ function installInventoryUi(sessionTest = false) {
       return false;
     } finally {
       pending = false;
-      if (tab === 'inventory' && key === profileKey()) render();
+      if (showInventoryTab && tab === 'inventory' && key === profileKey()) render();
     }
   }
 
@@ -141,7 +142,7 @@ function installInventoryUi(sessionTest = false) {
       error = t('The item catalogue could not be loaded.', 'Le catalogue n’a pas pu être chargé.');
     } finally {
       loading = false;
-      if (tab === 'inventory') render();
+      if (showInventoryTab && tab === 'inventory') render();
     }
   }
 
@@ -200,11 +201,23 @@ function installInventoryUi(sessionTest = false) {
       (!term || String(name ?? '').toLowerCase().includes(term) || (key === 'boost' && id === 32 && 'alpha boost gold rush'.includes(term))))
       .map(item => [key, ...item]))
       .sort((a, b) => Number(favorite(b[0], b[1])) - Number(favorite(a[0], a[1])));
+    if (ownedView) {
+      for (const [key, name] of Object.entries(data.extraLoot || {})) {
+        const [category, product, color] = key.split(':');
+        const id = Number(product);
+        const paint = Number(color) || 0;
+        if (!data.owned[key] || (term && !name.toLowerCase().includes(term))) continue;
+        if (paint && Object.hasOwn(names, category) && (slot === 'all' || slot === category)) {
+          const item = bucket(category).find(entry => entry[0] === id);
+          matching.push([category, id, name, item?.[2], paint]);
+        } else if (category === 'loot' && slot === 'all') matching.push(['loot', id, name, 0, paint]);
+      }
+    }
     const pageSize = 12;
     const lastPage = Math.max(0, Math.ceil(matching.length / pageSize) - 1);
     page = Math.min(page, lastPage);
     const rows = matching.slice(page * pageSize, page * pageSize + pageSize);
-    const balance = clubBudget();
+    const balance = availableFunds();
     return '<form class="inv-shop-controls" data-inv-form="search"><label>' + label('Slot', 'Emplacement') +
       '<select data-inv-control="slot">' + (ownedView ? '<option value="all">' + label('All slots', 'Tous les emplacements') + '</option>' : '') +
       Object.keys(names).map(key => '<option value="' + key + '"' +
@@ -213,20 +226,25 @@ function installInventoryUi(sessionTest = false) {
       '<input name="search" type="search" maxlength="64" value="' + esc(search) + '"></label>' +
       '<button class="btn ghost sm inv-btn" type="submit">' + label('Search', 'Rechercher') + '</button>' +
       '</form><div class="inv-grid">' +
-      rows.map(([key, id, name, restrictedBody]) => {
-        const owned = data.owned[key + ':' + id];
+      rows.map(([key, id, name, restrictedBody, paint = 0]) => {
+        const owned = data.owned[key + ':' + id + (paint ? ':' + paint : '')];
         const quantity = ownedView && Number.isSafeInteger(owned) && owned > 1 ? ' · ×' + owned : '';
-        const equipped = preset().items[key]?.id === id;
+        if (key === 'loot') return '<article class="inv-item"><div class="inv-thumb"><img data-inv-thumb="' + id +
+          '" width="62" height="54" alt="" hidden></div><small>' + label('Owned', 'Possédé') + esc(quantity) +
+          '</small><strong title="' + esc(name) + '">' + esc(name) + '</strong></article>';
+        const active = preset().items[key];
+        const equipped = active?.id === id && (active?.paint || 0) === paint;
         const cost = data.prices?.[key + ':' + id] ?? data.prices?.[key];
         const caption = key === 'boost' && id === 32 ? 'Alpha Boost' :
           restrictedBody ? carName(restrictedBody) || t('Specific car body', 'Carrosserie spécifique') : slotLabel(key);
         return '<article class="inv-item"><div class="inv-thumb"><img data-inv-thumb="' + id +
           '" width="62" height="54" alt="" hidden></div><small>' + esc(caption + quantity) + '</small><strong title="' + esc(name) + '">' + esc(name) +
           '</strong><button type="button" class="btn ghost sm inv-btn" data-inv="' + (owned ? 'equip' : 'buy') +
-          '" data-key="' + key + '" data-id="' + id + '"' + (equipped || !owned && (balance === null || balance < cost) ? ' disabled' : '') + '>' +
+          '" data-key="' + key + '" data-id="' + id + '"' + (owned ? ' data-paint="' + paint + '"' : '') +
+          (equipped || !owned && (balance === null || balance < cost) ? ' disabled' : '') + '>' +
           (equipped ? label('Equipped', 'Équipé') : owned ? label('Equip', 'Équiper') :
             label('Buy', 'Acheter') + ' · ' + money(cost)) +
-          '</button>' + (owned ? '<button type="button" class="btn ghost sm" data-inv="favorite" data-key="' + key +
+          '</button>' + (owned && !paint ? '<button type="button" class="btn ghost sm" data-inv="favorite" data-key="' + key +
             '" data-id="' + id + '" aria-pressed="' + favorite(key, id) + '">' +
             (favorite(key, id) ? label('★ Favorite', '★ Favori') : label('☆ Favorite', '☆ Favori')) + '</button>' : '') +
           '</article>';
@@ -310,6 +328,9 @@ function installInventoryUi(sessionTest = false) {
       const rows = [['case', inventory.sessionCaseReward ? 'Opened: ' + inventory.sessionCaseReward : 'Open test case',
         inventory.sessionCaseReward ? '1' : '0']];
       inventory.presets.forEach((entry, index) => rows.push(['preset', entry.name, index === inventory.active ? '1' : '0']));
+      for (const entry of inventory.social?.requests || [])
+        if (entry.status === 'pending') rows.push(['friend-request', entry.name, entry.id, entry.revision || 0]);
+      if (inventory.social?.friends?.some(entry => entry.id === 'zen')) rows.push(['career-friend', 'Zen', 'zen']);
       for (const entry of inventory.testContainers || []) {
         if (entry.quantity > 0) rows.push(['open-container', entry.label, '0', entry.id, entry.hash ?? 0,
           inventory.containerLootAvailable?.includes(entry.id) ? '1' : '0']);
@@ -323,18 +344,20 @@ function installInventoryUi(sessionTest = false) {
           entry.key, entry.nativeId ?? '', entry.color || '', entry.glow || '']);
       }
       for (const key of Object.keys(inventory.owned || {})) {
-        const [category, id] = key.split(':');
+        const [category, id, paint] = key.split(':');
         if (!Object.hasOwn(names, category)) continue;
-        rows.push(['equip', itemName(category, Number(id)) || key,
-          preset().items[category]?.id === Number(id) ? '1' : '0', key, inventory.favorites?.[key] ? '1' : '0',
+        rows.push(['equip', (paint && inventory.extraLoot?.[key]) || itemName(category, Number(id)) || key,
+          preset().items[category]?.id === Number(id) && (preset().items[category]?.paint || 0) === Number(paint || 0)
+            ? '1' : '0', key, inventory.favorites?.[key] ? '1' : '0',
           Number.isSafeInteger(inventory.owned[key]) ? inventory.owned[key] : 1]);
       }
       for (const [key, name] of Object.entries(inventory.extraLoot || {})) {
         const count = inventory.owned[key];
-        if (count) rows.push(['loot', name, '0', key, '0', Number.isSafeInteger(count) ? count : 1]);
+        if (count && key.startsWith('loot:')) rows.push(['loot', name, '0', key, '0',
+          Number.isSafeInteger(count) ? count : 1]);
       }
       for (const receipt of inventory.purchaseReceipts || []) {
-        rows.push(['receipt', receipt.label, '0', receipt.number, receipt.product]);
+        rows.push(['receipt', receipt.label, '0', receipt.number, receipt.product, receipt.paint || 0, receipt.batch || 0]);
         if (inventory.equippableReceipts?.includes(receipt.number)) {
           rows.push(['receipt-equip', receipt.number]);
         }
@@ -342,41 +365,89 @@ function installInventoryUi(sessionTest = false) {
       }
       if (inventory.testContainers?.length) rows.push(['container-view', '1']);
       if (inventory.trainingLook) rows.push(['training-look', inventory.trainingLook]);
+      if (inventory.shop) {
+        const { credits, budget, revision, pack, offers, tabs, bundleTabs } = inventory.shop;
+        rows.push(['shop-credits', credits, Math.floor(availableFunds() ?? budget), revision, pack.budgetCost, pack.amount,
+          Number(inventory.shop.personal || personal())]);
+        for (const [tab, name] of (tabs || []).entries()) rows.push(['shop-tab', name, tab, bundleTabs?.[tab] ? 'Bundle' : 'Featured']);
+        for (const offer of offers || []) rows.push(['shop-buy', offer.label, Number(offer.owned), revision,
+          offer.cost, offer.id, offer.code ?? offer.id, offer.paint || 0, offer.tab || 0, offer.expires || 0,
+          offer.contents || '', offer.description || '', Number(!!offer.container), offer.stock || 0]);
+      }
       return rows;
     };
     let exportedRows = [];
+    let exportedProfile;
     window.__rlcCareerGarage = {
+      drillRunning: () => typeof S?.drills?.running === 'boolean' ? S.drills.running : null,
       async snapshot() {
-        if (S?.career && loadedKey !== profileKey() && !loading && !pending) await fetchInventory(profileKey());
+        const day = Math.floor(Date.now() / 86400000);
+        if (S?.career && (loadedKey !== profileKey() || (current()?.shop?.day != null && current().shop.day !== day)) &&
+            !loading && !pending) await fetchInventory(profileKey());
         exportedRows = S?.career?.pendingMatch == null ? garageRows() : [];
-        return exportedRows.map(([type, name, selected, key, nativeId, color, glow]) =>
-          type === 'title' ? [type, name, selected, nativeId, color, glow] :
-              type === 'equip' || type === 'loot' ? [type, name, selected, key, nativeId, color] :
-              type === 'receipt' ? [type, name, selected, key, nativeId] :
+        exportedProfile = profileKey();
+        return exportedRows.map((row) => {
+          const [type, name, selected, key, nativeId, color, glow] = row;
+          if (['shop-buy', 'shop-tab', 'shop-credits', 'receipt', 'friend-request'].includes(type)) return row;
+          return (
+          type === 'title' ? [type, name, selected, nativeId, color, glow, key] :
+              ['equip', 'loot'].includes(type) ? [type, name, selected, key, nativeId, color] :
               type === 'open-container' || type === 'crate-reveal' ? [type, name, selected, key, nativeId, color] :
                 [type, name, selected]);
+        });
       },
       async dispatch(action, index, argument) {
         if (S?.career?.pendingMatch != null) return 'Finish the current match first.';
+        if (exportedProfile !== profileKey()) return 'Choose the action again.';
         const rows = garageRows();
-        const row = rows[index];
-        const type = action === 'favorite' ? 'equip' : action === 'open-container-native' ? 'open-container' : action === 'equip-receipt' ? 'receipt' : action;
-        if (!row || !exportedRows[index] || JSON.stringify(row) !== JSON.stringify(exportedRows[index]) ||
+        if (action === 'title-key') {
+          if (typeof argument !== 'string' || !exportedRows.some(row => row[0] === 'title' && row[3] === argument) ||
+              !rows.some(row => row[0] === 'title' && row[3] === argument)) return 'Choose the action again.';
+          return await request({ type:'title', key:argument }) ? '' : error || 'Career inventory rejected this request.';
+        }
+        const getOffer = entries => entries.find(entry => entry[0] === 'shop-buy' && entry[6] === index);
+        const getReceipt = entries => entries.find(entry => entry[0] === 'receipt' &&
+          (argument === true ? entry[6] === index : entry[3] === index) && entry[6] > 0);
+        if (action === 'receipt-batch' && argument === true) {
+          const current = getReceipt(rows);
+          if (!current) return '';
+          if (!getReceipt(exportedRows)) return 'Choose the action again.';
+          return await request({ type: 'ack-purchase-batch', number: current[3], batch: index, all: true })
+            ? '' : error || 'Career inventory rejected this request.';
+        }
+        const row = action === 'shop-buy' ? getOffer(rows) : action === 'receipt-batch' ? getReceipt(rows) : rows[index];
+        const exported = action === 'shop-buy' ? getOffer(exportedRows) :
+          action === 'receipt-batch' ? getReceipt(exportedRows) : exportedRows[index];
+        const type = action === 'accept-friend' || action === 'decline-friend' ? 'friend-request' :
+          action === 'favorite' ? 'equip' : action === 'open-container-native' ? 'open-container' :
+          action === 'equip-receipt' || action === 'receipt-batch' ? 'receipt' : action;
+        if (!row || !exported || JSON.stringify(row) !== JSON.stringify(exported) ||
             row[0] !== type || (action === 'case' && row[2] === '1') ||
             (type === 'open-container' && argument !== row[3])) return 'Choose the action again.';
+        if (type === 'open-container' && row[5] !== '1') return 'This drop has no reward pool.';
         let payload = { type: action };
         if (action === 'case') payload = { type: 'session-case' };
         if (type === 'open-container') payload.id = row[3];
+        if (type === 'friend-request') payload.id = row[2];
+        if (type === 'shop-credits' || type === 'shop-buy') {
+          const revision = argument?.revision ?? argument;
+          if (revision !== row[3]) return 'Choose the action again.';
+          payload.revision = revision;
+          if (type === 'shop-buy') Object.assign(payload, { id: row[5], offer: row[6],
+            paint: row[7], expires: row[9], price: row[4], ...(row[10] ? { contents: row[10] } : {}),
+            ...(argument?.quantity !== undefined ? { quantity: argument.quantity } : {}) });
+        }
         if (action === 'receipt') payload = { type: 'ack-purchase', number: row[3] };
+        if (action === 'receipt-batch') payload = { type: 'ack-purchase-batch', number: row[3], batch: row[6], all: argument };
         if (action === 'equip-receipt') payload.number = row[3];
         if (action === 'preset') payload.index = index - 1;
         if (action === 'title') payload.key = row[3];
         if (action === 'equip' || action === 'favorite') {
-          const [slot, id] = row[3].split(':');
-          payload = { type: 'equip', slot, id: Number(id) };
+          const [slot, id, paint] = row[3].split(':');
+          payload = { type: 'equip', slot, id: Number(id), ...(paint ? { paint: Number(paint) } : {}) };
           if (action === 'favorite') payload = { ...payload, type: 'favorite', enabled: argument === true };
         }
-        return await request(payload) ? '' : 'Career inventory rejected this request.';
+        return await request(payload) ? '' : error || 'Career inventory rejected this request.';
       },
     };
   }
@@ -387,12 +458,27 @@ function installInventoryUi(sessionTest = false) {
     const session = sessionTest ? '<div class="rlc-session-anchor"><button type="button" data-rlc-session="' + (sessionRunning ? 'switch' : 'start') +
       '" class="btn primary sm rlc-session-launch">' + (sessionRunning ? label('Switch to Rocket League', 'Passer à Rocket League') :
       label('Start Rocket League', 'Démarrer Rocket League')) + '</button></div>' : '';
+    if (!showInventoryTab) return session + html;
     return session + html.replace(/<button\b[^>]*data-action="tab"[^>]*data-tab="inbox"/, match =>
       '<button type="button" class="' + (tab === 'inventory' ? 'active' : '') + '" data-action="tab" data-tab="inventory">' +
       'Inventory</button>' + match);
   };
   const originalInner = tabInnerHtml;
-  tabInnerHtml = function inventoryInner(...args) {
+  function friendsHtml() {
+    const { requests = [], friends = [] } = current()?.social || {};
+    const rows = requests.map(entry => '<div class="inv-item"><strong>' + esc(entry.name) + '</strong>' +
+      (entry.status === 'pending' ? ['accept', 'decline'].map((choice, index) =>
+        '<button type="button" class="btn ghost sm" data-inv="' + choice + '-friend" data-key="' + esc(entry.id) + '">' +
+        (index ? label('Decline', 'Refuser') : label('Accept', 'Accepter')) + '</button>').join('') :
+        '<small>' + (entry.status === 'accepted' ? label('Accepted', 'Acceptée') : label('Declined', 'Refusée')) + '</small>') +
+      (entry.id === 'zen' ? '<button type="button" class="btn ghost sm" data-inv="resend-zen-request">' +
+        label('Resend Zen’s request', 'Renvoyer la demande de Zen') + '</button>' : '') + '</div>').join('');
+    return '<section class="inv-box"><h3>' + label('Friend requests', 'Demandes d’amis') + '</h3>' +
+      '<div class="inv-grid">' + rows + '</div><h3>' + label('Career friends', 'Amis de carrière') + '</h3>' +
+      (friends.length ? '<ul>' + friends.map(friend => '<li>' + esc(friend.name) + '</li>').join('') + '</ul>' :
+        '<p>' + label('No friends yet.', 'Aucun ami pour le moment.') + '</p>') + '</section>';
+  }
+  if (showInventoryTab) tabInnerHtml = function inventoryInner(...args) {
     if (tab !== 'inventory' || !S?.career) return originalInner.apply(this, args);
     const key = profileKey();
     if (saveKey !== key) {
@@ -407,21 +493,24 @@ function installInventoryUi(sessionTest = false) {
     if (loadedKey !== key && !loading && !error) void fetchInventory(key);
     const ready = current() && catalog;
     const nav = [['garage', 'Garage', 'Garage'], ['shop', 'Shop', 'Boutique'], ['owned', 'Owned items', 'Objets possédés'], ['titles', 'Titles', 'Titres'],
-      ...(sessionTest ? [['containers', 'Containers', 'Caisses']] : [])]
+      ['friends', 'Friends', 'Amis'], ...(sessionTest ? [['containers', 'Containers', 'Caisses']] : [])]
       .map(([key, en, fr]) => '<button type="button" class="ptab ' + (pane === key ? 'active' : '') +
         '" data-inv="pane" data-key="' + key + '">' + label(en, fr) + '</button>').join('');
-    const balance = clubBudget();
+    const balance = availableFunds();
     if (ready && pane !== 'titles') queueMicrotask(refreshThumbnails);
     return '<div class="card inv"><div class="card-h inv-head"><span>Inventory</span>' +
-      (ready && balance !== null ? '<span class="inv-wallet">' + label('Club budget', 'Budget du club') + ' · ' + money(balance) + '</span>' : '') +
+      (ready && balance !== null ? '<span class="inv-wallet">' +
+        (personal() ? label('Personal funds', 'Solde personnel') : label('Club budget', 'Budget du club')) +
+        ' · ' + money(balance) + '</span>' : '') +
       '</div><div class="card-b">' + (error ? '<p role="alert" class="inv-error">' + esc(error) + '</p>' : '') +
       (ready ? '<div class="ptabs inv-nav">' + nav + '</div>' + controls() +
-        (pane === 'shop' || pane === 'owned' ? shop() : pane === 'titles' ? titlesHtml() : pane === 'containers' ? containersHtml() : garage()) :
+        (pane === 'shop' || pane === 'owned' ? shop() : pane === 'titles' ? titlesHtml() :
+          pane === 'containers' ? containersHtml() : pane === 'friends' ? friendsHtml() : garage()) :
         '<p>' + (error ? '<button type="button" class="btn ghost sm inv-btn" data-inv="retry">' + label('Retry', 'Réessayer') + '</button>' :
           label('Loading inventory…', 'Chargement de l’inventaire…')) + '</p>') + '</div></div>';
   };
 
-  document.addEventListener('click', event => {
+  if (showInventoryTab) document.addEventListener('click', event => {
     const button = event.target.closest?.('.inv [data-inv]');
     if (!button) return;
     const action = button.dataset.inv;
@@ -436,13 +525,16 @@ function installInventoryUi(sessionTest = false) {
     else if (action === 'prev' || action === 'next') { page += action === 'next' ? 1 : -1; render(); }
     else if (action === 'retry') { error = ''; render(); }
     else if (action === 'open-container') void request({ type: action, id: Number(button.dataset.id) });
+    else if (action === 'accept-friend' || action === 'decline-friend') void request({ type: action, id: key });
+    else if (action === 'resend-zen-request') void request({ type: action });
     else if (action === 'clear') void request({ type: action, slot: key });
     else if (action === 'reset-colors') void request({ type: action, side });
-    else if (action === 'buy' || action === 'equip') void request({ type: action, slot: key, id: Number(button.dataset.id) });
+    else if (action === 'buy' || action === 'equip') void request({ type: action, slot: key, id: Number(button.dataset.id),
+      ...(button.dataset.paint === undefined ? {} : { paint: Number(button.dataset.paint) }) });
     else if (action === 'favorite') void request({ type: action, slot: key, id: Number(button.dataset.id),
       enabled: button.getAttribute('aria-pressed') !== 'true' });
   });
-  document.addEventListener('change', event => {
+  if (showInventoryTab) document.addEventListener('change', event => {
     const target = event.target.closest?.('.inv [data-inv-control]');
     if (!target) return;
     const action = target.dataset.invControl;
@@ -453,7 +545,7 @@ function installInventoryUi(sessionTest = false) {
     else if (action === 'preset') void request({ type: action, index: Number(target.value) });
     else if (action === 'title') void request({ type: action, key: target.value || null });
   });
-  document.addEventListener('submit', event => {
+  if (showInventoryTab) document.addEventListener('submit', event => {
     const type = event.target.dataset.invForm;
     if (!type) return;
     event.preventDefault();

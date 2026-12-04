@@ -185,9 +185,12 @@ function installCoachesUi(catalog,audience,archiveKey) {
   trainingTileHtml = function (...args) {
     const base = origTrainingTile.apply(this, args);
     const profile = current();
+    const stats = profile && document.documentElement.hasAttribute('data-rlc-layout') && manager() ?
+      '<span class="rlc-coach-preview"><span>' + t('Training gain','Gain d’entraînement') + ' <b>+' + esc(profile.training) +
+      '%</b></span><span>' + t('Mental coaching','Préparation mentale') + ' <b>' + esc(profile.mental) + '/100</b></span></span>' : '';
     return (squad && staff() ? button('squad', '<span class="tile-text"><span class="tile-title">' +
       t('Head coach', 'Coach principal') + '</span><span class="tile-desc">' + esc(profile?.name || unavailable()) +
-      '</span></span>' + (profile ? photo(profile) : ''), 'tile rlc-staff-tile clickable') : '') + base;
+      '</span>' + stats + '</span>' + (profile ? photo(profile) : ''), 'tile rlc-staff-tile clickable') : '') + base;
   };
 
   if (typeof transfersHtml === 'function') {

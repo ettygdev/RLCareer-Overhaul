@@ -21,10 +21,12 @@ const { coachAudience, coachArchiveKey, installCoachSocial } = require('./src/co
 const { installPostmatchFrame } = require('./src/postmatch-frame.cjs');
 
 const { installCareerExtras, installCareerSetup } = require('./src/career-extras.cjs');
+const { installHubAudio } = require('./src/hub-audio.cjs');
+const { installHubQol } = require('./src/hub-qol.cjs');
 
 const { steamInputRequestFile, requestSteamProxy, runSteamInputProxy } = require('./src/steam-input.cjs');
 
-const { installCareerUpdate, compareVersions, latestCareerRelease, modifierFileVersion, showVersionNotice } = require('./src/version-check.cjs');
+const { installCareerUpdate, compareVersions, latestCareerRelease, modifierFileVersion, versionNotices, showVersionNotice } = require('./src/version-check.cjs');
 
 const { quickChatCatalog, installQuickChat, installQuickChatUi } = require('./src/quick-chat.cjs');
 
@@ -36,14 +38,20 @@ const { setupGearCatalog, installSetupGear } = require('./src/setup-gear.cjs');
 const { installSetupGearUi } = require('./src/setup-gear-ui.cjs');
 const { installRatingDials } = require('./src/rating-dials.cjs');
 const { installWorldAttributes, installWorldAttributeUi } = require('./src/world-attributes.cjs');
+const { installHomePreview } = require('./src/home-preview.cjs');
+const { installHubVisuals } = require('./src/hub-visuals.cjs');
+const { installCareerLayouts } = require('./src/career-layouts.cjs');
+const { installManagerMenus } = require('./src/manager-menus.cjs');
+const { installMatchStats } = require('./src/match-stats.cjs');
+const { installMatchStatsUi } = require('./src/match-stats-ui.cjs');
 
 process.chdir(__dirname);
 fs.mkdirSync('bin', { recursive: true });
 fs.mkdirSync('.build', { recursive: true });
 const main = path.resolve('.build/launcher.cjs');
 const source = fs.readFileSync('src/launcher.cjs', 'utf8');
-const hooks = [installCareerSession, installModBadge, installInventoryEngine, installInventoryUi, createThumbnailLoader, installCameraBridge, createLiquipediaCameraLookup, installPostmatchFrame, installBroadcastResult, showBroadcastResult, installCareerExtras, installCareerSetup, installCoaches, installCoachesUi, installWorldStaff, installWorldStaffUi, coachAudience, coachArchiveKey, installCoachSocial, installComposure, installComposureUi, steamInputRequestFile, requestSteamProxy, runSteamInputProxy, compareVersions, latestCareerRelease, modifierFileVersion, showVersionNotice, installCareerUpdate, installQuickChat, installQuickChatUi, matchOfficialsRules, installMatchOfficials, installMatchOfficialsUi, recruitmentRules, installRecruitment, installRecruitmentUi]
-  .concat(setupGearCatalog,installSetupGear,installSetupGearUi,installRatingDials,installWorldAttributes,installWorldAttributeUi)
+const hooks = [installCareerSession, installModBadge, installInventoryEngine, installInventoryUi, createThumbnailLoader, installCameraBridge, createLiquipediaCameraLookup, installPostmatchFrame, installBroadcastResult, showBroadcastResult, installCareerExtras, installCareerSetup, installCoaches, installCoachesUi, installWorldStaff, installWorldStaffUi, coachAudience, coachArchiveKey, installCoachSocial, installComposure, installComposureUi, steamInputRequestFile, requestSteamProxy, runSteamInputProxy, compareVersions, latestCareerRelease, modifierFileVersion, versionNotices, showVersionNotice, installCareerUpdate, installQuickChat, installQuickChatUi, matchOfficialsRules, installMatchOfficials, installMatchOfficialsUi, recruitmentRules, installRecruitment, installRecruitmentUi]
+  .concat(setupGearCatalog,installSetupGear,installSetupGearUi,installRatingDials,installWorldAttributes,installWorldAttributeUi,installHubVisuals,installCareerLayouts,installManagerMenus,installHomePreview,installMatchStats,installMatchStatsUi,installHubAudio,installHubQol)
   .map(fn => fn.toString()).join('\n');
 fs.writeFileSync(main, source.replace('/* INVENTORY_HOOKS */', () => 'const quickChatCatalog = ' + JSON.stringify(quickChatCatalog) + ';\n' + hooks));
 const output = path.resolve('bin/RLCareer-Overhaul.exe');
@@ -60,7 +68,10 @@ for (const profile of coachCatalog.profiles) {
 const coachAsset = path.resolve('.build/coach-catalog.json');
 fs.writeFileSync(coachAsset,JSON.stringify(coachCatalog));
 const assets = {
+  homeArena: path.resolve('assets/home-arena.jpg'),
+  overhaulLicense: path.resolve('LICENSE'),
   inventoryTitles: path.resolve('src/title-catalog.json'),
+  careerShopDefaults: path.resolve('src/career-shop-defaults.json'),
   cameraProfiles: path.resolve('src/camera-profiles.json'),
   playerAttributes: path.resolve('src/player-attributes.json'),
   gearBrandLogos: path.resolve('src/gear-brand-logos.json'),
@@ -85,3 +96,6 @@ if (process.platform === 'win32') {
   execFileSync('python', ['set-launcher-icon.py', output, 'assets/mod-icon.ico'], { stdio: 'inherit' });
 }
 execFileSync(output, ['--version'], { stdio: 'inherit' });
+if (!execFileSync(output, ['--license']).equals(fs.readFileSync(assets.overhaulLicense))) {
+  throw new Error('The launcher license differs from the release license.');
+}

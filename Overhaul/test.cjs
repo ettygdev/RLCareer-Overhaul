@@ -48,11 +48,11 @@ let containerDefinitions = '';
 let containerLoot = '';
 let containerPaints = '';
 const shopDropDefinitions = [
-  [5302, 'Sport Drop', 2580077090, [1, 2]],
-  [5301, 'Special Drop', 2862031586, [1, 2, 3]],
-  [5303, 'Deluxe Drop', 984991300, [2, 3, 4]],
-  [5300, 'Import Drop', 166346372, [3, 4, 5]],
-  [5299, 'Exotic Drop', 1583244101, [4, 5, 6]],
+  [5302, 'Sport Drop', 2580077090, [1, 2, 3]],
+  [5301, 'Special Drop', 2862031586, [2, 3, 4]],
+  [5303, 'Deluxe Drop', 984991300, [3, 4, 5]],
+  [5300, 'Import Drop', 166346372, [4, 5, 6]],
+  [5299, 'Exotic Drop', 1583244101, [5, 6]],
   [5298, 'Black Market Drop', 4246961955, [6]],
 ];
 const shopDropCatalog = shopDropDefinitions.map(([id, label, hash]) => [id, label, hash].join('\t')).join('\n');
@@ -71,9 +71,15 @@ const rcon = { send: commands => commands };
 const fixture = { id: 19, games: [{ measured: true }] };
 const engine = {
   setDayNote: () => ({ native: true }),
-  playerById: () => ({ id: 1 }),
+  playerById: (state, id) => state.players?.find(player => player.id === id) || { id: 1 },
   teamById: (state, id) => state.teams?.find(team => team.id === id),
   isPlayerCareer: state => state.playerCareer === true,
+  generateLeague: state => state,
+  migrateState: state => state,
+  answerCareerOffer(state, club) {
+    state.userTeamId = club;
+    state.players[0].teamId = club;
+  },
   fixtureById: () => fixture,
   sideLineup: () => [1, 2, 3],
   matchTitleLines: state => [state.locker?.title || 'native'],
@@ -88,6 +94,26 @@ assert.equal(installInventoryEngine(engine, locker, titles, rcon, fs, path, null
 assert.equal(installInventoryEngine(engine, locker, titles, rcon, fs, path, null, titleCatalog), 'already-installed');
 assert.deepEqual(engine.setDayNote({}, '2026-11-22', 'note'), { native: true });
 assert.deepEqual(engine.matchTitleLines({ locker: null }, []), ['native']);
+
+{
+  const career = { playerCareer:true, userPlayerId:1, userTeamId:7, currentDate:'2026-12-07',
+    teams:[{id:7},{id:8}], players:[{id:1,teamId:7,name:'You'},{id:2,teamId:7,name:'Zen'},
+      {id:3,teamId:8,name:'Teammate'},{id:4,teamId:8,name:'Former player',retired:true}] };
+  engine.generateLeague(career);
+  assert.deepEqual(career.rlcInventory.social.requests.map(entry => entry.id), ['zen']);
+  assert.ok(career.rlcInventory.social.requests[0].revision > 0);
+  career.rlcInventory.social.requests[0].status = 'declined';
+  engine.migrateState(career);
+  engine.answerCareerOffer(career,8);
+  engine.migrateState(career);
+  assert.deepEqual(career.rlcInventory.social.requests.map(({id,status}) => [id,status]),
+    [['zen','declined'],[3,'pending']]);
+  career.userPlayerId=2;
+  career.rlcPro={name:'Zen'};
+  career.rlcInventory.social.requests.push({...career.rlcInventory.social.requests[1]});
+  engine.setDayNote.cleanCareerRequests(career);
+  assert.deepEqual(career.rlcInventory.social.requests.map(row=>row.id),[3]);
+}
 
 {
   const sessionMode = process.env.RLC_SESSION_TEST;
@@ -120,7 +146,7 @@ assert.deepEqual(engine.matchTitleLines({ locker: null }, []), ['native']);
     if (process.argv[2]) assert.equal(career.rlcInventory.shop.offers.filter(offer => offer.container).length, 6);
     assert.deepEqual(career.rlcInventory.social.requests, []);
     assert.equal(offers.filter(offer => offer.tab === 0 && offer.featured).length, 2);
-    assert.equal(offers.filter(offer => offer.tab === 0 && !offer.featured).length, 6);
+    assert.equal(offers.filter(offer => offer.tab === 0 && !offer.featured).length, 12);
     assert.ok(offers.some(offer => !offer.tab && offer.paint));
     assert.ok(offers.every(offer => offer.id !== 32));
     const [painted, standard] = offers.filter(offer => offer.tab === 3);
@@ -160,16 +186,19 @@ assert.deepEqual(engine.matchTitleLines({ locker: null }, []), ['native']);
     const featured = offers.filter(offer => offer.featured);
     assert.equal(shop(career, 'open').ok, true);
     assert.deepEqual(career.rlcInventory.shop.offers.map(offer => offer.code), offers.map(offer => offer.code));
-    time = featured[0].expires * 1000 - 86400000 * 2 + 1000;
+    time += 86400000*5;
+    assert.equal(shop(career,'open').ok,true);
+    assert.deepEqual(career.rlcInventory.shop.offers.map(o=>o.code),offers.map(o=>o.code));
+    career.currentDate=new Date((featured[0].expires-172800)*1000).toISOString().slice(0,10);
     assert.equal(shop(career, 'open').ok, true);
     const beforeMidnight = career.rlcInventory.shop.offers;
-    time += 86400000;
+    career.currentDate=new Date((featured[0].expires-86400)*1000).toISOString().slice(0,10);
     assert.equal(shop(career, 'open').ok, true);
     assert.deepEqual(career.rlcInventory.shop.offers.filter(offer => offer.featured),
       beforeMidnight.filter(offer => offer.featured));
     assert.notDeepEqual(career.rlcInventory.shop.offers.filter(offer => !offer.tab && !offer.featured),
       beforeMidnight.filter(offer => !offer.tab && !offer.featured));
-    time += 86400000;
+    career.currentDate=new Date(featured[0].expires*1000).toISOString().slice(0,10);
     assert.equal(shop(career, 'shop-buy', 1, previousDaily).ok, false);
     assert.equal(shop(career, 'open').ok, true);
     assert.notDeepEqual(career.rlcInventory.shop.offers.filter(offer => offer.featured), featured);
@@ -211,29 +240,35 @@ assert.deepEqual(engine.matchTitleLines({ locker: null }, []), ['native']);
     assert.equal(dropsCareer.rlcInventory.shop.tabs.at(-1), 'Drops');
     const drop = dropsCareer.rlcInventory.shop.offers.find(offer => offer.container && offer.id === 5301);
     assert.equal(drop.id, 5301);
+    assert.equal(drop.cost, 100);
     assert.equal(dropsCareer.rlcInventory.shop.offers.some(offer => offer.container && offer.id === 133), false);
     assert.equal(shop(dropsCareer, 'shop-credits', 0).ok, true);
     assert.equal(shop(dropsCareer, 'shop-buy', 1, drop).ok, true);
     assert.equal(shop(dropsCareer, 'shop-buy', 2, drop).ok, true);
-    assert.equal(dropsCareer.rlcInventory.shopCredits, 600);
+    assert.equal(dropsCareer.rlcInventory.shopCredits, 800);
     assert.equal(dropsCareer.rlcInventory.testContainers.find(entry => entry.id === 5301).quantity, 3);
     const reloadedDrops = JSON.parse(JSON.stringify(dropsCareer));
     assert.equal(shop(reloadedDrops, 'open').ok, true);
     assert.equal(reloadedDrops.rlcInventory.testContainers.find(entry => entry.id === 5301).quantity, 3);
     {
       const random = Math.random;
-      const rolls = [0.99, process.argv[2] ? 0.18 : 0, 0.99];
+      const rolls = [0.69, process.argv[2] ? 0.09 : 0, 0.99];
+      const purchase = reloadedDrops.rlcInventory.purchaseReceipts[0];
+      const opening = JSON.stringify({ type:'open-purchased-drop', id:5301, number:purchase.number });
       try {
         Math.random = () => rolls.shift();
         assert.equal(engine.setDayNote(reloadedDrops, 'rlc-inventory/v1',
-          JSON.stringify({ type: 'open-container-native', id: 5301 })).ok, true);
+          opening).ok, true);
+        assert.equal(engine.setDayNote(reloadedDrops, 'rlc-inventory/v1', opening).ok, false);
       } finally { Math.random = random; }
+      assert.equal(reloadedDrops.rlcInventory.purchaseReceipts.some(receipt => receipt.number === purchase.number), false);
+      assert.equal(reloadedDrops.rlcInventory.purchaseReceipts[0].container, 5301);
     }
     assert.equal(reloadedDrops.rlcInventory.testContainers.find(entry => entry.id === 5301).quantity, 2);
     assert.equal(reloadedDrops.rlcInventory.lastContainerOpening.product, 1950);
     assert.equal(shop(reloadedDrops, 'shop-buy', 3, { ...drop, quantity: 3 }).ok, true);
     assert.equal(reloadedDrops.rlcInventory.testContainers.find(entry => entry.id === 5301).quantity, 5);
-    assert.equal(reloadedDrops.rlcInventory.shopCredits, 0);
+    assert.equal(reloadedDrops.rlcInventory.shopCredits, 500);
     assert.equal(reloadedDrops.rlcInventory.shop.offers.find(offer => offer.id === 5301).owned, false);
     assert.equal(shop(reloadedDrops, 'shop-buy', 4, { ...drop, quantity: 0 }).ok, false);
     assert.equal(shop(reloadedDrops, 'shop-buy', 4, { ...drop, quantity: 9 }).ok, false);
@@ -242,7 +277,7 @@ assert.deepEqual(engine.matchTitleLines({ locker: null }, []), ['native']);
     const previousReceiptNumber = reloadedDrops.rlcInventory.lastPurchaseReceipt;
     const previousReceipts = [...reloadedDrops.rlcInventory.purchaseReceipts];
     assert.equal(shop(reloadedDrops, 'shop-buy', 6, { ...drop, quantity: 9 }).ok, true);
-    assert.equal(reloadedDrops.rlcInventory.shopCredits, 200);
+    assert.equal(reloadedDrops.rlcInventory.shopCredits, 1600);
     assert.equal(reloadedDrops.rlcInventory.testContainers.find(entry => entry.id === 5301).quantity, 14);
     const nineReceipts = reloadedDrops.rlcInventory.purchaseReceipts.slice(previousReceipts.length);
     assert.deepEqual(nineReceipts.map(receipt => receipt.number),
@@ -281,6 +316,14 @@ assert.deepEqual(engine.matchTitleLines({ locker: null }, []), ['native']);
     assert.equal(reloadedDrops.rlcInventory.social.requests[0].revision, 3);
     assert.equal(friendAction(reloadedDrops, 'accept-friend').ok, true);
     assert.deepEqual(reloadedDrops.rlcInventory.social.friends.map(friend => friend.id), ['other', 'zen']);
+    reloadedDrops.rlcRanked = { recent:[{ id:42, name:'Ranked Player' }] };
+    const invite = id => engine.setDayNote(reloadedDrops, 'rlc-inventory/v1', JSON.stringify({ type:'invite-recent',id }));
+    assert.equal(invite(123).ok,false);
+    assert.equal(invite(42).ok,true);
+    assert.equal(invite(42).ok,true);
+    const savedSocial = JSON.parse(JSON.stringify(reloadedDrops.rlcInventory.social));
+    assert.equal(savedSocial.friends.filter(friend => friend.id === 42).length,1);
+    assert.equal(savedSocial.aiFriends[42][0].id,reloadedDrops.userPlayerId);
     if (process.argv[2]) {
       containerLoot = '';
       const allDrops = { userPlayerId: 1, userTeamId: 7, teams: [{ id: 7, budget: 0 }] };
@@ -364,6 +407,16 @@ const state = { userPlayerId: 1, userTeamId: 7, teams: [{ id: 7, budget: 2500 }]
 const act = (type, args) => engine.setDayNote(state, 'rlc-inventory/v1', JSON.stringify({ type, ...args }));
 assert.equal(act('open').ok, true);
 assert.equal(state.rlcInventory.titles.length, 22);
+state.rlcInventory.social.requests.push({id:42,name:'A friend',status:'pending',date:state.currentDate});
+assert.equal(act('friend-seen',{id:42}).ok,true);
+assert.equal(act('friend-seen',{id:42}).ok,true);
+const acknowledged=JSON.parse(JSON.stringify(state.rlcInventory.social.requests[0]));
+assert.equal(acknowledged.nativeNotified,true);
+assert.equal(acknowledged.status,'pending');
+assert.equal(act('decline-friend',{id:42}).ok,true);
+assert.equal(state.rlcInventory.social.requests[0].status,'declined');
+state.rlcInventory.social.requests.length=0;
+
 
 assert.equal(act('equip', { slot: 'boost', id: 32 }).ok, false);
 assert.equal(act('buy', { slot: 'boost', id: 32 }).ok, true);
@@ -419,7 +472,13 @@ else process.env.APPDATA = originalTrainingAppData;
 // Earlier saves omit the native Hub locker property until it is configured.
 delete state.locker;
 engine.sideLineup(state, fixture);
-assert.deepEqual(engine.matchTitleLines(state, []), ['native', '@you\tS35_SuperSonic_Legend\t']);
+assert.deepEqual(engine.matchTitleLines(state, []), ['native', '@you\tS35_SuperSonic_Legend\tS21 Supersonic Legend']);
+for (const item of titleCatalog.starters.filter(t=>/Supersonic Legend/i.test(t.display))) {
+  assert.equal(act('title',{key:'id:'+item.id}).ok,true);
+  engine.sideLineup(state,fixture);
+  assert.deepEqual(engine.matchTitleLines(state,[]).filter(s=>s.startsWith('@you\t')),['@you\t'+item.id+'\t'+item.display]);
+}
+assert.equal(act('title',{key:'id:S35_SuperSonic_Legend'}).ok,true);
 assert.equal(act('title', { key: 'id:AutoTour_23_SuperSonicLegend_1' }).ok, false);
 state.rlcInventory.presets[1].title = 'id:AutoTour_23_SuperSonicLegend_2';
 act('open');
@@ -494,6 +553,10 @@ assert.equal(openingAct('equip-receipt', { number: received.number }).ok, true);
 assert.deepEqual(activePreset.items.boost, { id: 32, paint: 0 });
 assert.deepEqual(activePreset.items.decal, decalBefore);
 assert.equal(openingAct('equip-receipt', { number: received.number }).ok, false);
+assert.equal(openingAct('unequip', { slot:'boost', id:received.product, paint:1 }).ok, true);
+assert.equal(activePreset.items.boost.id, received.product);
+assert.equal(openingAct('unequip', { slot:'boost', id:received.product, paint:0 }).ok, true);
+assert.equal(activePreset.items.boost, undefined);
 assert.equal(openingState.rlcInventory.owned[opened.key], copiesAfterOpening + 1);
 const wrongBody = { number: 90000, product: 4382, label: 'Ombre' };
 openingState.rlcInventory.owned['decal:4382'] = true;
@@ -644,7 +707,7 @@ async function testUi() {
     document: { addEventListener: (name, listener) => {
       const previous = listeners.get(name);
       listeners.set(name, previous ? event => { previous(event); return listener(event); } : listener);
-    }, createElement: () => ({}),
+    }, createElement: () => ({ setAttribute(key,value) { this[key] = value; } }),
       querySelectorAll: () => [], head: { appendChild() {} } },
     queueMicrotask,
     render() { html = vm.runInContext('tabInnerHtml()', ctx); },
@@ -700,6 +763,27 @@ async function testUi() {
   assert.deepEqual(Array.from(latestZenSnapshot[zenRow]), ['friend-request', 'Zen', 'zen', 7]);
   assert.equal(await garage.dispatch('accept-friend', zenRow), '');
   assert.ok(actions.some(([request]) => request.text === JSON.stringify({ type: 'accept-friend', id: 'zen' })));
+  state.rlcInventory.social = {
+    requests: [{ id: 54, name: 'Snaski', status: 'pending', date: '2027-01-03' }],
+    friends: [{ id: -709843895, name: 'A career friend' }], party: [-709843895]
+  };
+  const friendsSnapshot = await garage.snapshot();
+  const nativeFriendRequest = friendsSnapshot.findIndex(row => row[0] === 'friend-request');
+  assert.equal(await garage.dispatch('accept-friend', nativeFriendRequest, '54:2027-01-02:0'), 'This request is no longer pending.');
+  assert.equal(await garage.dispatch('friend-seen', nativeFriendRequest, '54:2027-01-03:0'), '');
+  assert.ok(actions.some(([request]) => request.text === JSON.stringify({ type:'friend-seen', id:54 })));
+  state.rlcInventory.social.requests[0].nativeNotified = true;
+  const acknowledgedRows=await garage.snapshot();
+  assert.equal(acknowledgedRows.find(row=>row[0]==='friend-request')?.[5],'1');
+  assert.equal(await garage.dispatch('accept-friend', nativeFriendRequest, '54:2027-01-03:0'), '');
+  const nativePartyFriend = friendsSnapshot.find(row => row[0] === 'career-friend');
+  assert.equal(nativePartyFriend[3], 290156105);
+  assert.equal(nativePartyFriend[5], 1);
+  assert.equal(await garage.dispatch('invite-party', nativePartyFriend[3]), '');
+  assert.ok(actions.some(([request]) => request.text === JSON.stringify({ type: 'invite-party', id: -709843895 })));
+  assert.equal(await garage.dispatch('remove-party', nativePartyFriend[3]), '');
+  assert.ok(actions.some(([request]) => request.text === JSON.stringify({ type: 'remove-party', id: -709843895 })));
+  assert.equal(await garage.dispatch('invite-party', nativePartyFriend[3] + 1), 'Choose the friend again.');
   state.rlcInventory.owned['wheels:1580:12'] = true;
   state.rlcInventory.extraLoot = { ...state.rlcInventory.extraLoot, 'wheels:1580:12': 'Zomba (Titanium White)' };
   state.rlcInventory.shop = { credits: 1000, budget: 100, revision: 3,
@@ -763,6 +847,19 @@ async function testUi() {
   const receiptRow = snapshot.findIndex(row => row[0] === 'receipt' && row[4] === 32);
   assert.ok(receiptRow >= 0);
   assert.equal(await garage.dispatch('receipt', receiptRow), '');
+  state.rlcInventory.purchaseReceipts.push({ number:22, product:32, label:'Opened drop', container:104 });
+  await garage.snapshot();
+  state.rlcInventory.purchaseReceipts.unshift({ number:23, product:32, label:'Another receipt' });
+  const beforeCrateAck = actions.length;
+  assert.equal(await garage.dispatch('receipt-crate',23), '');
+  assert.equal(actions.length, beforeCrateAck);
+  assert.equal(await garage.dispatch('receipt-crate',22), '');
+  assert.ok(actions.slice(beforeCrateAck).some(([request]) => request.text ===
+    JSON.stringify({ type:'ack-purchase', number:22 })));
+  assert.equal(act('ack-purchase',{ number:22 }).ok,true);
+  const afterCrateAck = actions.length;
+  assert.equal(await garage.dispatch('receipt-crate',22), '');
+  assert.equal(actions.length,afterCrateAck);
   state.rlcInventory.purchaseReceipts.push(
     { number:20, batch:20, product:32, label:'First' },
     { number:21, batch:20, product:32, label:'Second' },
@@ -815,11 +912,13 @@ async function testCameraBridge() {
   if (process.env.RLC_TEST_PREVIOUS_CAMERA_DLL) fsNative.copyFileSync(process.env.RLC_TEST_PREVIOUS_CAMERA_DLL,dll);
   const fs = { ...fsNative };
   const names = ['', 'zen', 'Vatira', 'Atow.', 'Unknown bot', 'Daniel', 'BeastMode', 'You'];
+  let home = [1,2,3], away = [4,5,6];
   const engine = {
-    sideLineup: () => [1, 2, 3],
+    setDayNote() {},
+    sideLineup: () => home,
     userSideId: () => 1,
     teamById: (_, id) => ({ id }),
-    lineupFor: () => [4, 5, 6],
+    lineupFor: () => away,
     playerById: (_, id) => ({ name: names[id], real: id !== 7 })
   };
   const state = { userPlayerId: 7 };
@@ -827,19 +926,28 @@ async function testCameraBridge() {
   const lockerFile = path.join(data, 'locker.txt');
   const fakePlugin = Buffer.from('camera plugin');
   let finishLookup;
+  let overlay = 'hub';
+  const rcon = { send: commands => commands };
+  const quickChat = [];
   const lookup = names => {
     assert.deepEqual(names, ['Unknown bot']);
     return new Promise(resolve => { finishLookup = resolve; });
   };
   assert.equal(installCameraBridge(engine, fs, path, cameraProfiles, fakePlugin.toString('base64'), lookup,
-    false, {}, undefined, undefined, undefined, undefined,
-    () => ['OPEN', 'NA', 'GRAND FINAL'],false,undefined,undefined,undefined,
-    (_state,match)=>match.games.length===0), 'installed');
+    false, rcon, undefined, undefined, undefined, undefined,
+    () => ['OPEN', 'NA', 'GRAND FINAL'],true,(_dir, muted) => quickChat.push(muted),undefined,undefined,
+    (_state,match)=>match.games.length===0, () => overlay), 'installed');
+  engine.sideLineup.rlcInstallCamera(data);
+  assert.deepEqual(fs.readFileSync(dll), fakePlugin);
   engine.sideLineup(state, fixture);
   fs.writeFileSync(timeoutFile,JSON.stringify({matchId:'9',game:1,allow:false}));
   assert.equal(JSON.parse(fs.readFileSync(timeoutFile,'utf8')).allow,true);
   fs.writeFileSync(lockerFile, '\n');
   const first = fs.readFileSync(matchData, 'utf8');
+  assert.deepEqual(await rcon.send(['rlcareer_arm 9 spectate bench']), ['rlcareercameras_hud 0','rlcareer_arm 9 spectate bench']);
+  overlay = null;
+  assert.deepEqual(await rcon.send(['rlcareer_arm 9']), ['rlcareercameras_hud 1','rlcareer_arm 9']);
+  assert.deepEqual(rcon.send(['rlcareer_timeout']), ['rlcareer_timeout']);
   assert.match(first, /^\S+-9-0 \d+ 6 1 7 1 2\n/);
   assert.match(first, /\nzen\t110\t100\t-3\t270\t0\.35\t4\t1\.4\n/);
   assert.match(first, /\nAtow\.\t110\t100/);
@@ -862,6 +970,28 @@ async function testCameraBridge() {
   fixture.spectating = false;
   fs.writeFileSync(lockerFile, '\n');
   assert.equal(fs.readFileSync(matchData, 'utf8'), '');
+  for (const size of [1,2]) {
+    away = [5,6].slice(0,size);
+    for (const spectating of [false,true]) {
+      home = (spectating ? [1,2] : [7,2]).slice(0,size);
+      const open = { ...fixture,id:20+size*2+Number(spectating),spectating };
+      engine.sideLineup(state,open);
+      fs.writeFileSync(lockerFile,'\n');
+      assert.equal(Number(fs.readFileSync(matchData,'utf8').split(' ')[2]),2*size-Number(!spectating));
+    }
+  }
+  engine.sideLineup(state,fixture);
+  const players = names.slice(1).map(name => ({ name }));
+  for (const size of [1, 2, 3]) {
+    const home = [players.at(-1), ...players.slice(0, size - 1)];
+    const away = players.slice(3, 3 + size);
+    engine.setDayNote.rlcRankedMatch = () => ({ fixture, home, away });
+    fs.writeFileSync(lockerFile, '\n');
+    const [header, ...lines] = fs.readFileSync(matchData, 'utf8').split('\n');
+    assert.match(header, new RegExp(`^\\S+-9-0 \\d+ ${2 * size - 1} 1 1 0 0 ranked$`));
+    assert.deepEqual(lines.slice(0, 2 * size - 1), [...home.slice(1), ...away].map(player => player.name));
+    assert.equal(quickChat.at(-1), false);
+  }
   assert.equal(cameraProfiles.profiles.length, 41);
   assert.ok(cameraProfiles.profiles.every(([, ...values]) => values.length === 7 && values.every(Number.isFinite)));
   console.log('Spectator profiles, handle matching, fallback, game rollover and normal match isolation passed.');
@@ -1047,16 +1177,77 @@ async function testVersionNotice() {
   assert.equal(compareVersions('0.2.0','0.2.0-beta.36'),1);
   assert.equal(compareVersions('0.2.0-beta.9','0.2.0-beta.36'),-1);
   assert.equal(compareVersions('unknown','0.2.0-beta.36'),null);
-  assert.deepEqual(versionNotices('0.11.8','0.11.7','0.2.0-beta.36',true,'0.14.0'),[]);
+  assert.deepEqual(versionNotices('0.11.8','0.11.7','0.2.0-beta.38',true,'0.14.0'),[]);
   assert.deepEqual(versionNotices('0.11.8',null,'0.2.0-beta.35',false,null),[]);
-  assert.deepEqual(versionNotices('0.11.8','0.11.9','v0.2.0-beta.37',true,'0.15.0'),[
+  assert.deepEqual(versionNotices('0.11.8','0.11.9','v0.2.0-beta.39',true,'0.15.0'),[
     {type:'update',current:'0.11.8',available:'0.11.9'},
     {type:'modifier',current:'0.15.0',tested:'0.14.0'},
-    {type:'hub',current:'v0.2.0-beta.37',tested:'0.2.0-beta.36'}
+    {type:'hub',current:'v0.2.0-beta.39',tested:'0.2.0-beta.38'}
   ]);
   console.log('Release fallback, Modifier compatibility and Hub beta version warnings passed.');
 }
 testVersionNotice().catch(error => { console.error(error); process.exitCode = 1; });
+
+async function testUpdateInstallation() {
+  const { installCareerUpdate } = require('./src/version-check.cjs');
+  const { createHash } = require('node:crypto');
+  const directory = fsNative.mkdtempSync(path.join(os.tmpdir(), 'rlc-update-test-'));
+  const filename = 'RLCareer-Overhaul.exe';
+  const destination = path.join(directory, filename);
+  const bytes = Buffer.from('Replacement launcher');
+  const url = 'https://github.com/ettygdev/RLCareer-Overhaul/releases/download/v1.2.3/' + filename;
+  const digest = 'sha256:' + createHash('sha256').update(bytes).digest('hex');
+  try {
+    for (const scenario of ['success', 'checksum', 'rename']) {
+      fsNative.writeFileSync(destination, 'Previous launcher');
+      const fileSystem = {
+        ...fsNative,
+        promises: {
+          ...fsNative.promises,
+          async rename(from, to) {
+            if (scenario === 'rename' && from.endsWith('.download')) {
+              throw Object.assign(new Error('File is locked'), { code:'EBUSY' });
+            }
+            await fsNative.promises.rename(from, to);
+          }
+        }
+      };
+      const install = vm.runInNewContext('(' + installCareerUpdate.toString() + ')', {
+        AbortSignal,
+        process: { execPath:path.join(directory, 'RL Career Hub.exe'),
+          getBuiltinModule: name => name === 'fs' ? fileSystem : require('node:' + name) },
+        async fetch(request) {
+          if (request === url) return { ok:true, body:[bytes.subarray(0, 4), bytes.subarray(4)] };
+          return { ok:true, async json() { return { tag_name:'v1.2.3', assets:[{
+            name:filename, size:bytes.length, browser_download_url:url,
+            digest:scenario === 'checksum' ? 'sha256:' + '0'.repeat(64) : digest
+          }] }; } };
+        }
+      });
+      const actions = [], errors = [];
+      await install('1.2.3', { app:{
+        relaunch(options) {
+          assert.equal(options.execPath, destination);
+          assert.deepEqual(fsNative.readFileSync(destination), bytes);
+          actions.push('relaunch');
+        },
+        quit() { actions.push('quit'); }
+      } }, { isDestroyed:() => false }, message => errors.push(message));
+      assert.deepEqual(fsNative.readdirSync(directory), [filename]);
+      if (scenario === 'success') {
+        assert.deepEqual(actions, ['relaunch', 'quit']);
+        assert.deepEqual(errors, []);
+      } else {
+        assert.deepEqual(actions, []);
+        assert.equal(fsNative.readFileSync(destination, 'utf8'), 'Previous launcher');
+        assert.equal(errors.length, 1);
+        assert.match(errors[0], scenario === 'checksum' ? /checksum mismatch/ : /Windows could not replace/);
+      }
+    }
+  } finally { fsNative.rmSync(directory, { recursive:true, force:true }); }
+  console.log('Overhaul updater: verified replacement before quit, checksum rejection and rollback.');
+}
+testUpdateInstallation().catch(error => { console.error(error); process.exitCode = 1; });
 
 async function testIntermissionHandoff() {
   const assert = require('node:assert/strict');
@@ -1106,19 +1297,77 @@ testIntermissionHandoff().catch(error => { console.error(error); process.exitCod
 
 async function testQuickChatPresets() {
   const assert = require('node:assert/strict');
-  const { installQuickChat, quickChatCatalog } = require('./src/quick-chat.cjs');
+  const { installQuickChat, installQuickChatUi, quickChatCatalog } = require('./src/quick-chat.cjs');
   const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rlc-qc-'));
   const curtain = { renderHub() {}, render() {}, lower() {} };
   const engine = { setDayNote() {} };
-  const publish = await installQuickChat(engine, curtain, fs, path,
-    async () => ({ enabled: true, music: false, bindings: ['demo', 'arbitrary text', 'center'] }), quickChatCatalog);
+  const legacy = { enabled: false, music: false, bindings: ['demo', 'arbitrary text', 'center'] };
+  const handlers=new Map([['set-day-note',()=> 'locked']]), win={webContents:{}};
+  const publish = await installQuickChat(engine, curtain, fs, path, async () => legacy, quickChatCatalog,undefined,undefined,win,handlers);
+  const channel=handlers.get('set-day-note'), prefs={day:'rlc-quick-chat/v1',text:JSON.stringify(legacy)};
+  assert.equal(channel({sender:{}},prefs),'locked');
+  assert.equal(channel({sender:win.webContents},{day:'other'}),'locked');
+  assert.ok(channel({sender:win.webContents},prefs).ok);
+  const readConfig = () => fs.readFileSync(path.join(dir, 'inventory-quick-chat.tsv'), 'utf8');
   publish(dir);
-  const config = fs.readFileSync(path.join(dir, 'inventory-quick-chat.tsv'), 'utf8').trimEnd().split('\n');
-  assert.equal(config.length, 17);
+  const config = readConfig().trimEnd().split('\n');
+  assert.match(config[0], /^\S+ 1 1 /);
+  assert.equal(config.length, 22);
+  assert.equal(config[18], 'play1\tHigh pressure');
+  assert.match(config[17], /^keys\t\t\t\t\tXboxTypeS_DPad_Up\tXboxTypeS_DPad_Left\tXboxTypeS_DPad_Right\tXboxTypeS_DPad_Down$/);
   assert.equal(config[9], "defend\tDefend?");
   assert.equal(config[1], 'demo\tBump the defender!');
   assert.equal(config[2], 'go\tGo for it!');
+
+  const listeners = {};
+  let saved = JSON.stringify(legacy);
+  const context = require('node:vm').createContext({
+    catalog: quickChatCatalog, tab:'rlc-quick-chat', topbarHtml:() => '', tabInnerHtml:() => '',
+    localStorage:{ getItem:() => saved, setItem:(_key, value) => { saved = value; } },
+    render() {}, FormData:class { constructor(form) { this.form = form; } get(name) { return this.form.values[name]; } },
+    document:{ createElement:() => ({}), head:{ append() {} }, querySelector:() => null,
+      addEventListener:(event, listener) => { listeners[event] = listener; } },
+    window:{ hub:{ setDayNote:async ({day,text}) => engine.setDayNote({},day,text) } }
+  });
+  require('node:vm').runInContext('(' + installQuickChatUi.toString() + ')(catalog)',context);
+  assert.match(context.tabInnerHtml(), /name="enabled" type="checkbox" checked/);
+  listeners.click({ target:{ closest:() => ({ dataset:{ rlcQcTab:'controls' } }) } });
+  assert.match(context.tabInnerHtml(), /Keyboard.*name="key0".*Controller.*name="key4"/);
+  const keys = ['Q','','','', 'XboxTypeS_X','XboxTypeS_DPad_Left','XboxTypeS_DPad_Right','XboxTypeS_DPad_Down'];
+  const controls = { id:'rlc-quick-chat-controls', querySelector:() => null,
+    values:Object.fromEntries(keys.map((value, i) => ['key' + i, value])) };
+  listeners.submit({ target:controls, preventDefault() {} });
+  assert.deepEqual(JSON.parse(saved).keys, keys);
+  assert.ok(readConfig().includes('keys\t' + keys.join('\t')));
+  const invalid = [...keys];
+  invalid[1] = 'Q';
+  engine.setDayNote({}, 'rlc-quick-chat/v1', JSON.stringify({ keys:invalid }));
+  assert.ok(readConfig().includes('keys\t' + keys.join('\t')));
+  listeners.click({ target:{ closest:() => ({ dataset:{ rlcQcTab:'messages' } }) } });
+  const form = { id:'rlc-quick-chat-form', querySelector:() => null };
+  listeners.change({ target:{ name:'enabled', checked:false, form } });
+  assert.equal(JSON.parse(saved).coordinationEnabled, false);
+  assert.doesNotMatch(context.tabInnerHtml(), /name="enabled" type="checkbox" checked/);
+  assert.match(readConfig(), /^\S+ 0 1 /);
+  engine.setDayNote({}, 'rlc-quick-chat/v1', '{"botCalls":false}');
+  publish(dir);
+  assert.match(readConfig(), /^\S+ 0 0 /);
+  assert.match(readConfig(), /demo\tBump the defender!/);
+  const duoPlan = { id:'kick-double', base:'speedflip', taker:'car3', coTaker:'car2',
+    variants:{ '01':{ taker:'car2', coTaker:'car1' }, '02':{ taker:'car1', coTaker:'car1' } } };
+  engine.setDayNote({}, 'rlc-quick-chat/v1', JSON.stringify({strategies:[duoPlan]}));
+  const { strategies } = JSON.parse(fs.readFileSync(path.join(dir,'inventory-strategies.json'),'utf8'));
+  const duo = strategies.find(plan => plan.id === duoPlan.id);
+  assert.equal(duo.coTaker,'car2');
+  assert.equal(duo.variants['01'].coTaker,'car1');
+  assert.equal(duo.variants['02'].coTaker,'none');
+  for (const [preferences, expected] of [[{},1],[JSON.parse(saved),0]]) {
+    const newEngine = { setDayNote() {} };
+    const start = await installQuickChat(newEngine, { ...curtain }, fs, path, async () => preferences, quickChatCatalog);
+    start(dir);
+    assert.equal(Number(readConfig().split(' ')[1]),expected);
+  }
   fs.writeFileSync(path.join(dir, 'inventory-timeout.wav'), '');
   curtain.renderHub({ dir: path.join(dir, 'curtain'), kind: 'game', fxId: 1, next: 2 });
   assert.equal(fs.readFileSync(path.join(dir, 'inventory-music.txt'), 'utf8'), '');
@@ -1126,7 +1375,8 @@ async function testQuickChatPresets() {
   assert.match(fs.readFileSync(path.join(dir, 'inventory-music.txt'), 'utf8'), /^timeout-.*-1-2 /);
   curtain.lower(path.join(dir, 'curtain'));
   assert.equal(fs.readFileSync(path.join(dir, 'inventory-music.txt'), 'utf8'), '');
-  console.log('Quick Chat presets and timeout-only music cue passed.');
+  fs.rmSync(dir, { recursive:true, force:true });
+  console.log('Quick Chat defaults, saved opt-out, presets and timeout-only music cue passed.');
 }
 testQuickChatPresets().catch(error => { console.error(error); process.exitCode = 1; });
 

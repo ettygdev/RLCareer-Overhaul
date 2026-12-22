@@ -1,7 +1,8 @@
 'use strict';
 
 function installComposureUi() {
-  if (typeof render !== 'function' || typeof trainingHtml !== 'function' || render.rlcComposure) return;
+  if (typeof render !== 'function' || typeof trainingHtml !== 'function' || document.__rlcComposureUi || render.rlcComposure) return;
+  document.__rlcComposureUi = true;
   const key = 'rlc-composure/v1';
   const tr = (en, french) => (/^fr\b/i.test(S?.language || document.documentElement.lang) ? french : en);
   const title = () => tr('Composure', 'Sang-froid');
@@ -143,18 +144,23 @@ function installComposureUi() {
       tr('Keep the ball closer on the ground or in the air.', 'Garder le ballon plus proche au sol et en l’air.'),
       tr('Announce intentions sooner with Quick Chat.', 'Annoncer plus vite ses intentions dans le Quick Chat.')
     ];
-    return '<style>.rlc-drill-player{appearance:none;border:0;color:inherit;font:inherit;cursor:pointer;width:100%}.rlc-drill-player:focus-visible{outline:2px solid var(--accent)}.rlc-drill-dialog{position:fixed;inset:0;width:min(94vw,1320px);height:fit-content;max-height:84vh;margin:auto;padding:0;border:0;background:var(--navy-2,#262d38);color:var(--text,#fff);overflow:auto}.rlc-drill-dialog::backdrop{background:#0005;backdrop-filter:blur(6px)}.rlc-drill-split{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr)}.rlc-drill-list,.rlc-drill-side{padding:clamp(1rem,2vw,2rem)}.rlc-drill-list{background:var(--card,var(--navy-2,#262d38))}.rlc-drill-side{background:#384150;color:#f4f6fb;display:flex;flex-direction:column;min-height:24rem}.rlc-drill-title{margin:0 0 .5rem;font-size:clamp(1.35rem,2.1vw,2rem);text-transform:uppercase}.rlc-drill-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.35rem;margin-top:1rem}.rlc-drill-option{display:flex;align-items:flex-start;gap:.7rem;min-height:5rem;padding:.85rem;background:var(--navy-3,var(--navy-2));border:1px solid color-mix(in srgb,currentColor 16%,transparent);cursor:pointer}.rlc-drill-option:focus-within{outline:2px solid var(--accent);outline-offset:-2px}.rlc-drill-option:has(input:checked){background:var(--accent,#da253d);color:var(--accent-ink,#fff)}.rlc-drill-option input{accent-color:var(--accent)}.rlc-drill-option small{display:block;margin-top:.25rem}.rlc-drill-actions{display:flex;justify-content:space-between;align-items:center;gap:.5rem;margin-top:auto;padding-top:1rem}.rlc-drill-side [hidden]{display:none!important}.rlc-drill-side form{align-self:flex-end}.rlc-drill-preview meter{width:100%;height:1rem;accent-color:var(--accent)}@media(max-width:750px){.rlc-drill-split{grid-template-columns:1fr}.rlc-drill-side{min-height:13rem}}</style><div class="tsq-wrap"><div class="tsq-grid">'+cards.map(p=>{
+    return '<style>.rlc-drill-player{appearance:none;border:0;color:inherit;font:inherit;cursor:pointer;width:100%}.rlc-drill-player:focus-visible{outline:2px solid var(--accent)}.rlc-drill-dialog{position:fixed;inset:0;width:min(94vw,1320px);height:fit-content;max-height:84vh;margin:auto;padding:0;border:0;background:var(--navy-2,#262d38);color:var(--text,#fff);overflow:auto}.rlc-drill-dialog::backdrop{background:#0005;backdrop-filter:blur(6px)}.rlc-drill-split{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr)}.rlc-drill-list,.rlc-drill-side{padding:clamp(1rem,2vw,2rem)}.rlc-drill-list{background:var(--card,var(--navy-2,#262d38))}.rlc-drill-side{background:#384150;color:#f4f6fb;display:flex;flex-direction:column;min-height:24rem}.rlc-drill-title{margin:0 0 .5rem;font-size:clamp(1.35rem,2.1vw,2rem);text-transform:uppercase}.rlc-drill-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.35rem;margin-top:1rem}.rlc-drill-option{display:flex;align-items:flex-start;gap:.7rem;min-height:5rem;padding:.85rem;background:var(--navy-3,var(--navy-2));border:1px solid color-mix(in srgb,currentColor 16%,transparent);cursor:pointer}.rlc-drill-option:focus-within{outline:2px solid var(--accent);outline-offset:-2px}.rlc-drill-option:has(input:checked){background:var(--accent,#da253d);color:var(--accent-ink,#fff)}.rlc-drill-option:has(input:disabled){opacity:.65;cursor:not-allowed}.rlc-drill-option input{accent-color:var(--accent)}.rlc-drill-option small{display:block;margin-top:.25rem}.rlc-drill-actions{display:flex;justify-content:space-between;align-items:center;gap:.5rem;margin-top:auto;padding-top:1rem}.rlc-drill-side [hidden]{display:none!important}.rlc-drill-side form{align-self:flex-end}.rlc-drill-preview meter{width:100%;height:1rem;accent-color:var(--accent)}@media(max-width:750px){.rlc-drill-split{grid-template-columns:1fr}.rlc-drill-side{min-height:13rem}}</style><div class="tsq-wrap"><div class="tsq-grid">'+cards.map(p=>{
       const used=(p.rlcDrillDays || []).filter(d=>d>today-7).length;
       const remaining=Math.max(0,3-used);
       const id=Number(p.id);
       const maximum=career.realism>=1?Math.min(99,(p.potential||p.rating)+1):99;
+      const values=p.rlcAttributes?.values;
+      const invalid=!Array.isArray(values)||values.length!==8||!values.every(Number.isFinite);
+      const capped=!invalid && maximum<99 && Math.round(values.reduce((sum,v)=>sum+v,0)/8)>=maximum;
       const progress=index=>Math.min(99,Math.floor(100*(p.rlcDrillFraction?.[index] ??
         (p.rlcDrillProgress?.[index]||0)/3)));
       const options=names.map((name,index)=>{
         const rating=p.rlcAttributes?.values?.[index];
+        const reason=!remaining?tr('Weekly limit','Limite hebdomadaire'):invalid?tr('Missing attributes','Attributs manquants'):
+          rating>=99?tr('Maximum reached','Maximum atteint'):capped?tr('Overall limit','Plafond général'):'';
         return '<label class="rlc-drill-option"><input type="checkbox" value="'+index+'"'+
-          (!remaining || !Number.isFinite(rating) || rating>=maximum?' disabled':'')+'><span><strong>'+esc(name)+
-          '</strong><small>'+esc(attributes[index])+' · '+esc(String(rating??'—'))+'</small></span></label>';
+          (reason?' disabled':'')+'><span><strong>'+esc(name)+
+          '</strong><small>'+esc(attributes[index])+' · '+esc(String(rating??'—'))+(reason?' · '+esc(reason):'')+'</small></span></label>';
       }).join('');
       const previews=names.map((name,index)=>'<section class="rlc-drill-preview" data-rlc-drill-preview="'+index+'"'+
         (index?' hidden':'')+'><h3 class="rlc-drill-title">'+esc(name)+'</h3><p>'+esc(descriptions[index])+
@@ -254,12 +260,12 @@ function installComposureUi() {
         const result=await window.hub.setDayNote({day:key,text:'drill:'+drill.dataset.rlcDrill+':'+indices.join(',')});
         if (S===snapshot) {
           if (result?.ok && result.career) S={...S,...result};
-          feedback=result?.ok?tr('Session completed.','Séance terminée.'):tr('Session unavailable.','Séance indisponible.');
+          feedback=result?.ok?tr('Session completed.','Séance terminée.'):'Session unavailable.';
           if (result?.ok) { dialog.close(); render(); }
           else dialog.querySelector('[role="status"]').textContent=feedback;
         }
       } catch {
-        drill.closest('dialog')?.querySelector('[role="status"]')?.replaceChildren(tr('Session unavailable.','Séance indisponible.'));
+        drill.closest('dialog')?.querySelector('[role="status"]')?.replaceChildren('Session unavailable.');
       } finally { busy=false; }
       return;
     }
@@ -293,9 +299,9 @@ function installComposureUi() {
         S = { ...S, ...result };
         const after = view(playerById(id))?.intrinsic;
         feedback = Number.isFinite(after - before) ? '+' + (after - before).toFixed(2) + ' ' + title() : title();
-      } else feedback = tr('Session unavailable.', 'Séance indisponible.');
+      } else feedback = 'Session unavailable.';
     } catch {
-      feedback = tr('Session could not be saved.', 'La séance n’a pas pu être sauvegardée.');
+      feedback = 'Session could not be saved.';
     } finally {
       busy = false;
       if (S?.saveId === snapshot?.saveId) render();

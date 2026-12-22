@@ -17,9 +17,12 @@ function installMatchStats(engine) {
     return roll < 55 ? 0 : roll < 85 ? 1 : roll < 96 ? 2 : 3;
   }
 
+  const rankedFixture = fixture => fixture?.rlcRanked === true;
+
   function addSeason(source) {
     const players = Object.create(null);
     for (const fixture of source.fixtures) {
+      if (rankedFixture(fixture)) continue;
       for (const [index, game] of (fixture.games || []).entries()) {
         const lines = [...(game.homeLines || []), ...(game.awayLines || [])];
         const seen = new Set();
@@ -67,8 +70,9 @@ function installMatchStats(engine) {
     const seasons = state.rlcMatchStats ??= {};
     if (!initialized.has(state)) {
       for (const archive of state.seasonHistory || []) {
-        if (archive.season >= state.season || Object.hasOwn(seasons, archive.season)) continue;
-        if (Array.isArray(archive.fixtures)) seasons[archive.season] = addSeason(archive);
+        if (archive.season >= state.season || !Array.isArray(archive.fixtures)) continue;
+        if (!Object.hasOwn(seasons,archive.season) || archive.fixtures.some(rankedFixture))
+          seasons[archive.season] = addSeason(archive);
       }
       initialized.add(state);
     }

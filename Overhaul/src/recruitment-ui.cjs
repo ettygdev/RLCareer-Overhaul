@@ -59,9 +59,24 @@ function installRecruitmentUi(makeRules) {
         tr('Add to shortlist','Ajouter à la sélection'))+'</div>'+pick+'</section>';
   }
   const nativeRating=ratingCell;
+  for (const [native,install] of [
+    [typeof dealScreenHtml==='function' ? dealScreenHtml : null,fn=>{dealScreenHtml=fn;}],
+    [typeof offerModalHtml==='function' ? offerModalHtml : null,fn=>{offerModalHtml=fn;}]
+  ]) {
+    if (!native) continue;
+    install(function(...args) {
+      const current=viewOf;
+      viewOf=function(id,...rest) {
+        const view=current.call(this,id,...rest);
+        if (!view.rlcReport || view.ratingKnown || !Number.isFinite(view.est?.ratingLo)) return view;
+        return {...view,ratingKnown:true,rating:view.est.ratingLo+'–'+view.est.ratingHi};
+      };
+      try { return native.apply(this,args); } finally { viewOf=current; }
+    });
+  }
   ratingCell=function(player,...args) {
     const view=viewOf(player.id);
-    if (!view.ratingKnown && !view.rlcReport) return '<span class="rating-badge unknown">??</span>';
+    if (!view.ratingKnown && !view.rlcReport && !view.rlcPublicEstimate) return '<span class="rating-badge unknown">??</span>';
     return nativeRating.call(this,player,...args);
   };
   const nativeModal=playerModalHtml;
@@ -88,6 +103,42 @@ function installRecruitmentUi(makeRules) {
           view.est.ratingLo+'–'+view.est.ratingHi:'??';
       });
     };
+  }
+  // Bound the native renderer and all subsequent card decorators to one page.
+  if(typeof searchResultsHtml==='function' && typeof searchResults==='function'){
+    const draw=searchResultsHtml, size=32;
+    let page=0,signature='';
+    searchResultsHtml=function(...args){
+      const original=searchResults,all=original(), total=all.length;
+      const key=JSON.stringify([S.saveId,typeof searchF==='undefined'?null:searchF,total,all[0]?.id]);
+      if(key!==signature){signature=key;page=0}
+      if(total<=size)return draw.apply(this,args);
+      if(searchPick!=null){
+        const index=all.findIndex(p=>p.id===searchPick);
+        if(index>=0)page=Math.floor(index/size);
+      }
+      page=Math.min(page,Math.ceil(total/size)-1);
+      const start=page*size,end=Math.min(total,start+size);
+      searchResults=()=>all.slice(start,end);
+      try{
+        return edit(draw.apply(this,args),root=>{
+          const count=root.querySelector('.sr-count');
+          if(!count)return;
+          const controls=count.closest('.sf-actions');
+          if(controls){controls.classList.add('transfer-actions56');controls.after(count);}
+          count.innerHTML='<button class="ptab" data-transfer-page="-1" '+(!start?'disabled':'')+'>'+tr('Previous','Précédent')+'</button> '+(start+1)+'–'+end+' / '+total+' <button class="ptab" data-transfer-page="1" '+(end===total?'disabled':'')+'>'+tr('Next','Suivant')+'</button>';
+        });
+      }finally{searchResults=original}
+    };
+    document.addEventListener('click',event=>{
+      const control=event.target.closest?.('[data-transfer-page]');
+      if(!control||control.disabled)return;
+      event.stopImmediatePropagation();
+      page=Math.max(0,page+Number(control.dataset.transferPage));searchPick=null;
+      render();
+      const list=document.querySelector('.search-screen .sr-cards');
+      if(list)list.scrollTop=0;
+    },true);
   }
   if (typeof searchDetailHtml==='function') {
     const original=searchDetailHtml;
@@ -140,6 +191,9 @@ function installRecruitmentUi(makeRules) {
         const screen=root.querySelector('.search-screen'), header=screen?.querySelector('.tb-light .tb-col');
         if (!header) return;
         screen.classList.add('rlc-scout-board');
+        const available=roster.filter(s=>!s.out).length;
+        const summary='<section class="scout-overview55">'+[[tr('Team','Équipe'),roster.length+' / '+(S?.scouting?.slots||3)],[tr('Available','Disponibles'),available],[tr('On assignment','En mission'),roster.length-available]].map(([label,value])=>'<div><small>'+label+'</small><strong>'+value+'</strong></div>').join('')+'</section>';
+        header.insertAdjacentHTML('beforeend',summary);
         const tab=(action,name,active)=>'<button type="button" class="ptab'+(active?' active':'')+
           '" data-rlc-recruit="'+action+'" aria-pressed="'+active+'">'+esc(name)+'</button>';
         header.querySelector('.tb-title')?.insertAdjacentHTML('afterend','<div class="ptabs">'+
@@ -152,7 +206,9 @@ function installRecruitmentUi(makeRules) {
           '<div class="panel-note" role="status">'+esc(feedback)+'</div></div>';
         const detail=screen.querySelector('.tb-scroll');
         if (detail) detail.innerHTML=title(tr('Scout department','Cellule de recrutement'))+
-          '<div class="sr-card-sub">'+roster.length+' / '+(S?.scouting?.slots||3)+'</div>';
+          '<div class="scout-summary55">'+roster.map(scout=>'<section><strong>'+esc(scout.name)+'</strong><small>'+esc(scout.out?(scout.watching||tr('On assignment','En mission')):tr('Available','Disponible'))+'</small>'+
+            [[tr('Accuracy','Précision'),scout.level],[tr('Speed','Rapidité'),scout.speed],[tr('Potential assessment','Potentiel'),scout.youth]].map(([k,v])=>'<label>'+k+'<meter min="0" max="100" value="'+Number(v)+'"></meter>'+Number(v)+'</label>').join('')+'</section>').join('')+'</div>'+
+          (manager()?button('market',searchLabel()):'');
       });
     };
   }
@@ -171,7 +227,7 @@ function installRecruitmentUi(makeRules) {
       const input='<input class="sf-text" type="search" name="scoutName" aria-label="'+esc(tl('Name'))+
         '" value="'+esc(scoutQuery)+'">';
       const select='<select class="sf-select" name="scoutStatus" aria-label="'+esc(tl('Contract'))+'">'+options+'</select>';
-      return '<div class="sf-screen">'+close('sf-close')+'<div class="tb-title sf-title">'+esc(searchLabel())+
+      return '<div class="sf-screen scout-form55">'+close('sf-close')+'<div class="tb-title sf-title">'+esc(searchLabel())+
         '</div>'+searchBudgetHtml()+'<form data-rlc-scout-search><div class="sf-grid">'+
         sfCardHtml(tl('Name'),input,esc(scoutQuery || tl('Any')))+
         sfCardHtml(tl('Contract'),select,esc(statusOptions.find(([key])=>key===scoutStatus)[1]))+
@@ -291,7 +347,7 @@ function installRecruitmentUi(makeRules) {
       const result=await window.hub.setDayNote({day:'rlc-recruitment/v1',text:control.dataset.rlcRecruit});
       if (S.saveId!==id) return;
       if (result?.ok && result.career) { S={...S,...result}; feedback=''; }
-      else feedback=result?.error || tr('Action unavailable','Action indisponible');
+      else feedback=result?.error || 'Action unavailable';
     } catch { feedback=tr('Could not save','Enregistrement impossible'); }
     finally {
       busy=false;
@@ -307,6 +363,25 @@ function installRecruitmentUi(makeRules) {
   },true);
   const css=document.createElement('style');
   css.textContent=`
+    .scout-overview55{display:grid;grid-template-columns:repeat(3,1fr);margin:12px 0;background:var(--navy-1);border-radius:8px}
+    .scout-overview55 div{display:grid;padding:12px;gap:6px}
+    .scout-overview55 strong{font-size:22px;color:var(--accent)}
+    .scout-overview55 small,.scout-summary55 small{color:var(--text-dim);letter-spacing:.06em;text-transform:uppercase}
+    html body .rlc-scout-board .rlc-recruit-staff{grid-template-columns:1fr}
+    html body .rlc-scout-board .rlc-recruit-staff .sr-card{display:block;cursor:default;padding:14px}
+    html body .rlc-scout-board .rlc-recruit-staff .sr-rows{display:none}
+    .scout-summary55 section{padding:18px 0;border-bottom:1px solid var(--rule);margin-bottom:14px}
+    .scout-summary55 strong{font-size:20px;margin-right:12px}
+    .scout-summary55 label{display:grid;align-items:center;grid-template-columns:1fr 1.4fr 32px;gap:10px;margin-top:12px}
+    .scout-summary55 meter{width:100%;height:14px}
+    .scout-summary55 meter::-webkit-meter-optimum-value{background:var(--accent)}
+    html body .sf-screen.scout-form55{margin:auto;max-width:820px;height:auto;padding:28px;background:var(--panel);border-radius:12px}
+    .scout-form55 .sf-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-block:22px}
+    .scout-form55 :is(input,select){width:100%;padding:12px;background:var(--navy-1);color:var(--text);border:1px solid var(--rule)}
+    .rlc-scout-board .sr-cards{scrollbar-width:thin}
+    .search-screen .sr-count:has([data-transfer-page]){display:flex;align-items:center;justify-content:space-between;gap:8px;flex:none;width:100%;margin:6px 0;white-space:nowrap}
+    html body .search-screen .transfer-actions56{flex-wrap:wrap!important;gap:8px;justify-content:flex-start!important;margin:0!important}
+
     .rlc-recruit-block{margin-block:12px}
     .rlc-recruit-block>summary,.rlc-recruit-choice>summary{cursor:pointer;font-weight:700;padding-block:5px}
     .rlc-recruit-columns,.rlc-recruit-staff{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:0 12px}

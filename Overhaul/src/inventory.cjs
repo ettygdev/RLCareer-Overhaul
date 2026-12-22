@@ -13,6 +13,86 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
     owned: {}, active: 0,
     presets: Array.from({ length: 3 }, (_, i) => ({ name: 'Preset ' + (i + 1), items: {}, colors: {}, title: null }))
   };
+  function notify(inv,label){
+    const number=inv.grantSequence=(inv.grantSequence||0)+1;
+    (inv.grantNotices??=[]).push({number,label:String(label).slice(0,60),at:Date.now()});
+  }
+  // Persist grants in the same locker as shop purchases, even before its first open.
+  engine.rlcWelcome = state => {
+    if(state?.mode!=='player'||state.freeAgency||state.sacked||state.userTeamId==null)return;
+    const me=engine.playerById(state,state.userPlayerId);
+    const club=engine.teamById(state,state.userTeamId);
+    if(!club?.name||club.national||me?.teamId!==club.id)return;
+    const inv=record(state);
+    const sent=inv.clubKits??=[];
+    if(sent.includes(club.id))return;
+    const norm=s=>s.toLowerCase().replace(/[^a-z0-9]/g,'');
+    const base=norm(club.name);
+    const brand=({m8:'gentlemates',m8s:'gentlemates',ssg:'spacestationgaming',spacestation:'spacestationgaming',kc:'karminecorp'})[base]||base;
+    const items=locker.items(), names=[];
+    for(const slot of ['decal','goal','wheels','boost','trail','antenna','topper','anthem']){
+      const matches=(items[slot]||[]).filter(([,name])=>norm(name.replace(/\s*(?:\([^)]*\)|20\d\d)$/,'') )===brand);
+      const latest=matches.sort((a,b)=>b[0]-a[0])[0];
+      if(!latest)continue;
+      let received=false;
+      for(const [id,name] of matches)if(name===latest[1]&&!inv.owned[slot+':'+id]){
+        inv.owned[slot+':'+id]=true;
+        if(!received)purchaseReceipt(inv,id,name);
+        received=true;
+      }
+      names.push(latest[1]+' · '+slot);
+    }
+    // Clubs without licensed gear still supply an equippable item in the same welcome kit.
+    if(!names.length){
+      const stock=shopDropRewards.filter(([slot,q])=>q===4&&slot==='boost'||q===5&&slot==='wheels')
+        .flatMap(([slot,,ids])=>ids.map(id=>[slot,id,items[slot]?.find(row=>row[0]===id)?.[1]]))
+        .filter(([slot,id,name])=>name&&!inv.owned[slot+':'+id]);
+      if(stock.length){
+        const [slot,id,name]=stock[Math.abs(Number(club.id)||0)%stock.length];
+        inv.owned[slot+':'+id]=true;
+        purchaseReceipt(inv,id,name);
+        names.push(name+' · '+slot);
+      }
+    }
+    inv.shopCredits=(inv.shopCredits||0)+500;
+    notify(inv,'+500 CR · '+club.name);
+    inv.refreshGrants=true;
+    sent.push(club.id);
+    inv.lastKit={club:club.name,names,date:state.currentDate};
+  };
+  engine.rlcSeasonAward=(state,number,rewardLevel)=>{
+    if(!Number.isInteger(rewardLevel)||rewardLevel<1||rewardLevel>8)return;
+    const inv=record(state), archive=inv.rankedAwards??=[];
+    if(archive.some(a=>a.number===number))return;
+    const ranks=['Bronze','Silver','Gold','Platinum','Diamond','Champion','Grand Champion','Supersonic Legend'];
+    const rank=ranks[rewardLevel-1];
+    const items=locker.items(), titles=[], prizes=[];
+    for(const slot of ['wheels','goal','boost','decal','trail','topper','anthem']){
+      for(const [id,name] of items[slot]||[]){
+        if(/^S(?:eason )?\d+ (?:- )?/.test(name)&&name.endsWith(' '+rank)&&
+          (rank!=='Champion'||!name.endsWith('Grand Champion'))&&!inv.owned[slot+':'+id])
+          prizes.push({slot,id,name});
+      }
+    }
+    const prize=prizes[(number-25)%prizes.length];
+    if(prize){
+      inv.owned[prize.slot+':'+prize.id]=true;
+      purchaseReceipt(inv,prize.id,prize.name);
+    }else{
+      inv.shopCredits=(inv.shopCredits||0)+500;
+      notify(inv,'+500 CR · S'+number);
+    }
+    for(const required of [7,8])if(rewardLevel>=required){
+      const level=required===8?22:19; // preserve existing title keys
+      const display='S'+number+' '+ranks[level===22?7:6];
+      notify(inv,display);
+      titles.push({key:'rlc:season:'+number+':'+level,group:'ranked',display,french:display,
+        id:level===22?'S31_SuperSonic_Legend':'S34_Grand_Champion'});
+    }
+    inv.refreshGrants=true;
+    archive.push({number,rewardLevel,rank,titles,prize:prize?.name||'500 CR'});
+  };
+  const seasonTitles=state=>(state.rlcInventory?.rankedAwards||[]).flatMap(a=>a.titles);
   const tournamentTitle = value => typeof value === 'string' && /^(?:id:)?AutoTour_/i.test(value);
   function clearTournamentTitles(inventory, allowed) {
     for (const preset of inventory?.presets || []) {
@@ -65,18 +145,20 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
     [5300, 'Import Drop', 500], [5299, 'Exotic Drop', 800], [5298, 'Black Market Drop', 1200]
   ].map(([id, label, cost], index) => {
     const rarity = index + 1;
-    const tiers = rarity === 1 ? [1, 2] : rarity === 6 ? [6] : [rarity - 1, rarity, rarity + 1];
-    return { id, label, cost, tiers };
+    const tiers = Array.from({ length: Math.min(3, 7 - rarity) }, (_, offset) => rarity + offset);
+    return { id, label, cost:cost / 2, tiers };
   });
   const shopDropById = new Map(dropShop.map(drop => [drop.id, drop]));
   const shopDropRewards = [
-    ['body', 0, [22, 30]], ['wheels', 0, [386]], ['boost', 0, [36, 63]],
     ['topper', 1, [233, 235, 239, 240, 242, 243, 742, 743, 745, 748, 789, 2464]],
     ['decal', 2, [1048, 1102, 1130, 1442, 1453, 1456, 1520, 1532, 1545, 1562, 1593]],
     ['wheels', 3, [1423, 1945, 1950, 2819]], ['boost', 3, [45, 62, 405, 1093]], ['decal', 3, [1052, 1079, 1131, 1561]],
     ['body', 4, [1018, 1159, 1295, 1416, 1568, 4284]], ['boost', 4, [1092, 1542, 1552, 1584, 2837, 2899, 2904, 3331]],
     ['wheels', 5, [517, 731, 820, 1580, 1625, 1627, 1661, 2614]],
-    ['decal', 6, [1435, 1437, 1438, 1578, 2966, 3239, 4989]], ['goal', 6, [2044, 2355]],
+    ['decal', 6, [1435, 1437, 1438, 1578, 2966, 3239, 4989, 1436, 1577, 1579, 1679, 1888, 2694, 2854, 3854]],
+    ['goal', 6, [2044, 2355, 1904, 1905, 1907, 1908, 2702, 2817, 3453, 3763]],
+    ['trail', 3, [1898, 1899, 1900, 2695]], ['boost', 3, [1694]],
+    ['boost', 4, [1736, 2916, 3808]], ['wheels', 5, [3079]],
   ];
   const hasContainerHash = entry => Number.isSafeInteger(entry?.hash) && entry.hash > 0 && entry.hash <= 0xFFFFFFFF;
   function readSessionContainers() {
@@ -157,6 +239,8 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
     const champions = goldenEgg18Pool();
     if (champions.complete && !pools.has(3049)) pools.set(3049, champions.products);
     const { products } = catalogueRewards(shopDropRewards);
+    // Reuse validated Champions items without changing the historical egg or native crates.
+    for(const [id,item] of champions.products)if(!products.has(id))products.set(id,item);
     for (const drop of dropShop) {
       const entries = [...products].filter(([, item]) => drop.tiers.includes(item.quality));
       if (entries.length) pools.set(drop.id, new Map(entries));
@@ -200,7 +284,7 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
     .filter(title => tournamentTitle(title.id) && title.kind !== 'catalog')
     .map(title => title.key));
   const choices = state => [...new Map([
-    ...starters, ...earned(state).filter(title => !tournamentTitle(title.id) || title.kind !== 'catalog')
+    ...seasonTitles(state), ...starters, ...earned(state).filter(title => !tournamentTitle(title.id) || title.kind !== 'catalog')
       .map(title => ({ ...title, group: 'earned' })), ...tournamentCatalog(state)
   ].map(title => [title.key, title])).values()];
   const fundsOf = state => {
@@ -210,10 +294,10 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
     const club = engine.teamById(state,state.userTeamId);
     return Number.isFinite(club?.budget) ? { personal:false, balance:club.budget, club } : null;
   };
-  const fail = (en, fr) => ({ ok: false, error: en, inventoryFrench: fr });
+  const fail = error => ({ ok: false, error });
   const insufficientFunds = funds => funds?.personal
-    ? fail('Insufficient personal funds.', 'Solde personnel insuffisant.')
-    : fail('Insufficient club budget.', 'Budget du club insuffisant.');
+    ? fail('Insufficient personal funds.')
+    : fail('Insufficient club budget.');
   const creditPack = { amount: 1000, budgetCost: 1000 };
   const shopDay = 86400;
   const excludedShopIds = new Set([32]);
@@ -355,12 +439,12 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
     const funds = process.env.RLC_SESSION_TEST === '1' ? fundsOf(state) : null;
     if (!funds) return null;
     const pool = eligibleShopItems();
-    const day = Math.floor(Date.now() / (shopDay * 1000));
+    const day = Math.floor((Date.parse(state.currentDate)||0) / 86400000);
     const period = Math.floor(day / 2);
     const rotation = sampleShopOffers(pool, 2, (period ^ 0x5bad690d) >>> 0);
     const painted = sampleShopOffers(pool.filter(offer => offer.paint), 1, (day ^ 0x832f7ed4) >>> 0,
       new Set(rotation.map(offer => offer.key)));
-    const daily = [...painted, ...sampleShopOffers(pool, 6 - painted.length, (day ^ 0xb21ad496) >>> 0,
+    const daily = [...painted, ...sampleShopOffers(pool, 12 - painted.length, (day ^ 0xb21ad496) >>> 0,
       new Set([...rotation, ...painted].map(offer => offer.key)))];
     const stock = new Map((inventory.testContainers || []).map(container => [container.id, container]));
     const drops = dropShop.flatMap(({ id, cost }) => {
@@ -388,24 +472,29 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
   const isColor = value => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
   const originalNote = engine.setDayNote;
   let body = 0;
+  // Existing purchases and drops use loot:<product>[:paint]. Keep that ownership key.
+  const bodySlot={key:'body',index:0,list:'body',paint:true};
+  const ownedKey=(slot,id,paint)=> (slot==='body'?'loot':slot)+':'+id+(paint?':'+paint:'');
   function receiptSlot(inventory, receipt) {
     if (!Number.isSafeInteger(receipt?.product) || receipt.product < 1) return null;
+    if(inventory.owned[ownedKey('body',receipt.product,receipt.paint)] && locker.itemIn('body',receipt.product))return bodySlot;
     return locker.SLOTS.find(slot => {
       if (!Object.hasOwn(prices, slot.key)) return false;
       const owned = inventory.owned[slot.key + ':' + receipt.product + (receipt.paint ? ':' + receipt.paint : '')];
       if (owned !== true && !(Number.isSafeInteger(owned) && owned > 0)) return false;
       const item = locker.itemIn(slot.list, receipt.product);
-      return item && (slot.key !== 'decal' || !item[2] || Number(item[2]) === body);
+      return item && (slot.key !== 'decal' || !item[2] || Number(item[2]) === (inventory.presets[inventory.active]?.items?.body?.id || body));
     }) || null;
   }
   engine.setDayNote = function inventoryNote(state, day, text) {
     if (day !== 'rlc-inventory/v1') return originalNote.apply(this, arguments);
-    if (typeof text !== 'string' || text.length > 500) return fail('Invalid request.', 'Action non valide.');
+    if (typeof text !== 'string' || text.length > 500) return fail('Invalid request.');
     let action;
-    try { action = JSON.parse(text); } catch { return fail('Invalid request.', 'Action non valide.'); }
+    try { action = JSON.parse(text); } catch { return fail('Invalid request.'); }
     if (!action || typeof action !== 'object' || !engine.playerById(state, state.userPlayerId)) {
-      return fail('No career player.', 'Aucun joueur de carrière.');
+      return fail('No career player.');
     }
+    if((action.type==='cheat'||action.type==='cheat-list')&&state.rlcCheats!==true)return fail('Unavailable');
     if (action.type === 'thumbnails') {
       if (typeof loadThumbnails === 'function' && Array.isArray(action.ids)) {
         const ids = [...new Set(action.ids.slice(0, 12))].filter(id =>
@@ -415,22 +504,42 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
       }
       return { ok: false, inventoryThumbnailsRequested: true };
     }
+    if(action.type==='cheat-list'&&state.rlcCheats===true){
+      const available=locker.items();
+      return {ok:false,cheatItems:Object.keys(prices).flatMap(key=>(available[locker.SLOT_BY_KEY[key]?.list]||[]).map(([id,name])=>[key,id,name])),
+        cheatTitles:nativeTournamentChoices().filter(t=>/^AutoTour_\d+_(?:SuperSonicLegend|GrandChampion)_[12]$/i.test(t.id)),cheatDrops:dropShop};
+    }
     if (action.type === 'catalogue') {
       const slots = locker.items?.();
       return { ok: false, inventoryCatalogue: slots && { slots, order: locker.SLOTS, paints: locker.PAINTS } };
     }
     if (action.type !== 'open' && state.pendingMatch != null) {
-      return fail('Finish the current match first.', 'Termine le match en cours.');
+      return fail('Finish the current match first.');
     }
+    if(action.type==='cheat-toggle'){
+      if(typeof action.enabled!=='boolean'||state.liveGame||state.rlcRanked?.active&&!state.rlcRanked.active.fixture?.played)
+        return fail('Unavailable');
+      state.rlcCheats=action.enabled;
+      return {ok:true};
+    }
+    cleanCareerRequests(state);
+    if(action.type==='open')engine.rlcWelcome(state);
     const inventory = record(state);
     clearTournamentTitles(inventory, tournamentAwards(state));
     const preset = inventory.presets[inventory.active];
-    const slot = Object.hasOwn(prices, action.slot) ? locker.SLOT_BY_KEY[action.slot] : null;
+    const slot = action.slot==='body' && ['equip','favorite','unequip','clear'].includes(action.type) ? bodySlot :
+      Object.hasOwn(prices, action.slot) ? locker.SLOT_BY_KEY[action.slot] : null;
     const item = slot && Number.isSafeInteger(action.id) ? locker.itemIn(slot.list, action.id) : null;
     switch (action.type) {
       case 'open': {
+        delete inventory.refreshGrants;
         const social = inventory.social ||= { requests: [], friends: [] };
         social.requests = social.requests.filter(entry => entry.id !== 'zen' || entry.status !== 'pending' || entry.revision > 0);
+        const zen = social.friends.find(entry => entry.id === 'zen');
+        if (zen && zen.rankedId == null) {
+          const player = state.players?.find(entry => /^zen$/i.test(entry.name) && !entry.retired);
+          if (player) zen.rankedId = player.id;
+        }
         const containers = readSessionContainers();
         if (containers) {
           const prior = new Map((inventory.testContainers || []).map(entry => [entry.id, entry.quantity]));
@@ -456,45 +565,209 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
         inventory.titles = choices(state).map(({ key, id, display, french, group, color: nativeColor, glow: nativeGlow }) => {
           const styleId = typeof id === 'string' ? id.replace(/^RLCS_20\d{2}_/, 'RLCS_2026_') : '';
           const [color, glow] = titleCatalog.styles[id] || titleCatalog.styles[styleId] || [];
-          const nativeId = typeof id === 'string' && !String(key).startsWith('rlc:worlds:') ? id : '';
+          const nativeId = typeof id === 'string' && !/^rlc:(worlds|season):/.test(key) ? id : '';
           return { key, display, french, group, color: nativeColor || color, glow: nativeGlow || glow, nativeId };
         });
         inventory.body = body;
         inventory.prices = { ...prices, 'boost:32': price('boost', 32) };
         break;
       }
+      case 'grant-seen': {
+        inventory.grantNotices=(inventory.grantNotices||[]).filter(n=>n.number!==action.number||n.at!==action.at);
+        break;
+      }
+      case 'cheat': {
+        if(state.liveGame||state.rlcRanked?.active&&!state.rlcRanked.active.fixture?.played)return fail('Unavailable');
+        const me=engine.playerById(state,state.userPlayerId);
+        const club=engine.teamById(state,state.userTeamId);
+        const n=action.amount, valid=(min,max)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
+        const add=(target,key,label)=>{
+          if(!target||!valid(1,100000000)||!Number.isSafeInteger((target[key]??0)+n))return false;
+          target[key]=(target[key]??0)+n;
+          notify(inventory,'+'+n+' '+label);
+          return true;
+        };
+        switch(action.kind){
+          case 'credits':if(!add(inventory,'shopCredits','CR'))return fail('Invalid amount');break;
+          case 'money':if(!add(state.wallet,'balance','$'))return fail('Invalid wallet');break;
+          case 'budget':if(!add(club,'budget','$ · '+club?.name))return fail('Invalid club');break;
+          case 'followers':if(!add(me,'followers','Y'))return fail('Invalid amount');break;
+          case 'morale':case 'trust':
+            if(!valid(0,100))return fail('0–100');
+            if(action.kind==='trust')state.trust=n;else me.morale=n;
+            break;
+          case 'skill':{
+            const index=action.index;
+            if(!valid(0,100)||!Number.isInteger(index)||index<0||index>=8)return fail('Invalid skill');
+            const attrs=me.rlcAttributes;
+            const source=Array.isArray(attrs)?attrs:attrs?.values;
+            const values=source?.length===8?[...source]:Array(8).fill(me.rating);
+            values[index]=n;
+            me.rlcAttributes={rating:me.rating,values,offsets:values.map(v=>v-me.rating)};
+            break;
+          }
+          case 'rating':{
+            if(!valid(40,99))return fail('40–99');
+            const attrs=me.rlcAttributes;
+            const delta=n-me.rating;
+            if(Array.isArray(attrs))me.rlcAttributes=attrs.map(v=>Math.max(1,Math.min(99,v+delta)));
+            else if(attrs?.values){
+              attrs.values=attrs.values.map(v=>Math.max(1,Math.min(99,v+delta)));
+              attrs.rating=n;attrs.offsets=attrs.values.map(v=>v-n);
+            }
+            me.rating=me.ratingExact=n;
+            if(Number.isFinite(me.potential))me.potential=Math.max(me.potential,n);
+            break;
+          }
+          case 'mmr':{
+            if(!valid(0,4000)||![1,2,3].includes(action.mode))return fail('Invalid MMR');
+            const rules=engine.setDayNote.rlcRankedSocial;
+            if(!rules)return fail('Ranked unavailable');
+            const data=state.rlcRanked??=rules.initialState();
+            rules.upgrade(state);
+            (data.players[me.id]??={})[action.mode]=n;
+            break;
+          }
+          case 'title':{
+            const selected=nativeTournamentChoices().find(t=>t.id===action.title&&/^AutoTour_\d+_(?:SuperSonicLegend|GrandChampion)_[12]$/i.test(t.id));
+            if(!selected)return fail('Title unavailable');
+            if(!tournamentAwards(state).has(selected.key)){
+              (inventory.tournamentTitles??=[]).push(selected);
+              notify(inventory,selected.display);
+            }
+            preset.title=selected.key;
+            inventory.refreshGrants=true;
+            break;
+          }
+          case 'item':{
+            if(!item||!slot||!valid(1,99)||action.id<1)return fail('Invalid item');
+            const key=action.slot+':'+action.id;
+            inventory.owned[key]=Number(inventory.owned[key]||0)+n;
+            purchaseReceipt(inventory,action.id,item[1]);
+            break;
+          }
+          case 'drop':{
+            const drop=shopDropById.get(action.id);
+            if(!drop||!valid(1,99))return fail('Invalid drop');
+            const boxes=inventory.testContainers??=[];
+            let box=boxes.find(d=>d.id===drop.id);
+            if(!box){box={id:drop.id,label:drop.label,quantity:0};boxes.push(box)}
+            box.quantity+=n;
+            notify(inventory,'+'+n+' '+drop.label);
+            inventory.refreshGrants=true;
+            break;
+          }
+          default:return fail('Unknown cheat');
+        }
+        break;
+      }
+      case 'friend-seen': {
+        const pending = inventory.social?.requests?.find(entry => entry.id === action.id && entry.status === 'pending');
+        if (pending) pending.nativeNotified = true;
+        break;
+      }
       case 'accept-friend':
       case 'decline-friend': {
         const social = inventory.social;
         const request = social?.requests?.find(entry => entry.id === action.id && entry.status === 'pending');
-        if (!request) return fail('This request is no longer pending.', 'Cette demande n’est plus en attente.');
+        if (!request) return fail('This request is no longer pending.');
         request.status = action.type === 'accept-friend' ? 'accepted' : 'declined';
         request.resolved = state.currentDate || null;
-        if (request.status === 'accepted' && !social.friends.some(friend => friend.id === request.id))
-          social.friends.push({ id: request.id, name: request.name, since: request.resolved });
+        if (request.status === 'accepted') linkCareerFriend(social,state,request.id,request.name);
+        break;
+      }
+      case 'invite-recent': {
+        const recent = state.rlcRanked?.recent?.find(entry => entry.id === action.id);
+        if (!recent) return fail('This player is no longer in recent players.');
+        const id = /^zen$/i.test(recent.name) ? 'zen' : recent.id;
+        const social = inventory.social ||= { requests: [], friends: [] };
+        const rules = engine.setDayNote.rlcRankedSocial;
+        const date = state.currentDate || null;
+        if (!social.friends.some(friend => friend.id === id)) {
+          const prior = social.requests.find(entry => entry.id === id);
+          if (prior?.direction === 'outgoing' && prior.date === date) return fail('A request was already sent today.');
+          const accepted = prior?.status === 'pending' || !rules || Math.random() < rules.socialChance(state,recent.id,'friend');
+          const record = { id, name:recent.name, rankedId:recent.id, status:accepted ? 'accepted' : 'declined',
+            direction:'outgoing', date, resolved:date };
+          if (prior) Object.assign(prior,record);
+          else social.requests.push(record);
+          rules?.socialNotice(social,'friend-sent',recent.name);
+          if (!accepted) break;
+          rules?.socialNotice(social,'friend-accepted',recent.name);
+        }
+        linkCareerFriend(social,state,id,recent.name);
+        break;
+      }
+      case 'invite-party':
+      case 'accept-party':
+      case 'decline-party':
+      case 'remove-party': {
+        const social = inventory.social;
+        const friend = social?.friends?.find(entry => (entry.rankedId ?? entry.id) === action.id);
+        if (!friend || !Number.isSafeInteger(action.id)) return fail('This career friend is unavailable.');
+        const party = social.party ??= [];
+        const incoming = social.partyRequests ??= [];
+        if (action.type === 'remove-party') {
+          social.party = party.filter(id => id !== action.id);
+          break;
+        }
+        if (action.type !== 'invite-party' && !incoming.includes(action.id)) return fail('The request is no longer pending.');
+        if (action.type === 'decline-party') {
+          social.partyRequests = incoming.filter(id => id !== action.id);
+          break;
+        }
+        if (party.includes(action.id)) break;
+        if (party.length >= 2) return fail('The party is full.');
+        const rules = engine.setDayNote.rlcRankedSocial;
+        const invites = social.partyInvites ??= {};
+        if (action.type === 'invite-party' && !incoming.includes(action.id)) {
+          const now = Date.now();
+          if (now - (invites[action.id] || 0) < 120000) return fail('A party invitation was already sent recently.');
+          invites[action.id] = now;
+          if (rules && Math.random() >= rules.socialChance(state,action.id,'party-accept')) {
+            rules.socialNotice(social,'party-declined',friend.name);
+            break;
+          }
+        }
+        party.push(action.id);
+        social.partyRequests = incoming.filter(id => id !== action.id);
+        rules?.socialNotice(social,'party-joined',friend.name);
         break;
       }
       case 'resend-zen-request': {
         const social = inventory.social ||= { requests: [], friends: [] };
         const previous = social.requests.find(entry => entry.id === 'zen');
+        const rankedId = social.friends.find(entry => entry.id === 'zen')?.rankedId;
+        if (rankedId != null) {
+          if (social.party) social.party = social.party.filter(id => id !== rankedId);
+          if (social.partyRequests) social.partyRequests = social.partyRequests.filter(id => id !== rankedId);
+        }
         social.requests = social.requests.filter(entry => entry.id !== 'zen');
         social.friends = social.friends.filter(entry => entry.id !== 'zen');
+        if (social.aiFriends) delete social.aiFriends.zen;
         social.requests.push({ id: 'zen', name: 'Zen', status: 'pending', date: state.currentDate || null,
           revision: nonnegative(previous?.revision) + 1 });
         break;
       }
       case 'open-container':
-      case 'open-container-native': {
+      case 'open-container-native':
+      case 'open-purchased-drop': {
+        const purchased = action.type === 'open-purchased-drop';
+        const receipts = inventory.purchaseReceipts || [];
+        const purchaseIndex = purchased ? receipts.findIndex(receipt =>
+          receipt.number === action.number && receipt.product === action.id && !receipt.container && !receipt.paint) : -1;
+        if (purchased && (purchaseIndex < 0 || !shopDropById.has(action.id)))
+          return fail('This drop purchase receipt is no longer available.');
         if (process.env.RLC_SESSION_TEST !== '1' || !Number.isSafeInteger(action.id)) {
-          return fail('This container is unavailable.', 'Cette caisse est indisponible.');
+          return fail('This container is unavailable.');
         }
         const container = inventory.testContainers?.find(entry => entry.id === action.id);
         if (!container || container.quantity < 1 || excludedContainer(container.id, container.label)) {
-          return fail('This container has already been opened.', 'Cette caisse a déjà été ouverte.');
+          return fail('This container has already been opened.');
         }
         const pool = readContainerLoot().get(container.id);
         const drawn = pool?.size ? drawContainerReward(pool) : null;
-        if (!drawn) return fail('The item list for this crate is unavailable.', 'La liste des objets de cette caisse est indisponible.');
+        if (!drawn) return fail('The item list for this crate is unavailable.');
         const paints = Math.random() < 0.25 ? crateRewardPaints(drawn.product) : [];
         const paint = paints.length ? paints[Math.floor(Math.random() * paints.length)] : 0;
         const reward = paint ? { ...drawn, key: drawn.key + ':' + paint,
@@ -508,28 +781,34 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
           extras[reward.key] = reward.label;
         }
         inventory.lastContainerOpening = { id: container.id, container: container.label, ...reward };
+        if (purchased) receipts.splice(purchaseIndex, 1);
         const receipt = purchaseReceipt(inventory, reward.product, reward.label, paint);
-        if (action.type === 'open-container-native') {
+        if (action.type !== 'open-container') {
           receipt.container = container.id;
+        }
+        if (purchased) {
+          receipts.pop();
+          receipts.unshift(receipt);
         }
         break;
       }
       case 'session-case': {
         if (process.env.RLC_SESSION_TEST !== '1' || inventory.sessionCaseReward) {
-          return fail('No test case available.', 'Aucune caisse de test disponible.');
+          return fail('No test case available.');
         }
         const candidates = ['boost', 'wheels', 'trail'].flatMap(kind =>
           (locker.items?.()[locker.SLOT_BY_KEY[kind]?.list] || []).filter(row => Array.isArray(row) &&
             Number.isSafeInteger(row[0]) && row[0] > 0 && !inventory.owned[kind + ':' + row[0]]).map(row =>
             ({ key: kind + ':' + row[0], name: row[1] })));
-        if (!candidates.length) return fail('No new test item.', 'Aucun nouvel objet de test.');
+        if (!candidates.length) return fail('No new test item.');
         const reward = candidates[Math.floor(Math.random() * candidates.length)];
         inventory.owned[reward.key] = true;
         inventory.sessionCaseReward = reward.name;
+        purchaseReceipt(inventory,Number(reward.key.split(':')[1]),reward.name);
         break;
       }
       case 'buy': {
-        if (!item) return fail('Item unavailable.', 'Objet indisponible.');
+        if (!item) return fail('Item unavailable.');
         const key = slot.key + ':' + item[0];
         if (inventory.owned[key]) break;
         const cost = price(slot.key, item[0]);
@@ -543,33 +822,34 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
       case 'shop-credits':
       case 'shop-buy': {
         const shop = shopSnapshot(state, inventory);
-        if (!shop) return fail('Career shop unavailable.', 'Boutique de carrière indisponible.');
+        if (!shop) return fail('Career shop unavailable.');
         if (action.revision !== shop.revision) {
-          return fail('The shop changed. Choose the offer again.', 'La boutique a changé. Sélectionne à nouveau l’offre.');
+          return fail('The shop changed. Choose the offer again.');
         }
         if (action.type === 'shop-credits') {
           const funds = fundsOf(state);
           if (!funds || funds.balance < creditPack.budgetCost) return insufficientFunds(funds);
           if (!Number.isSafeInteger(shop.credits + creditPack.amount)) {
-            return fail('Credit limit reached.', 'Plafond de crédits atteint.');
+            return fail('Credit limit reached.');
           }
           debit(state, funds, creditPack.budgetCost, 'Career shop credits');
           inventory.shopCredits = shop.credits + creditPack.amount;
+          notify(inventory,'+'+creditPack.amount+' CR');
         } else {
           const offer = shop.offers.find(entry => entry.code === action.offer && entry.id === action.id &&
             entry.paint === action.paint && (entry.expires || 0) === action.expires && entry.cost === action.price &&
             (entry.contents || '') === (action.contents || ''));
-          if (!offer || offer.owned) return fail('Offer unavailable.', 'Offre indisponible.');
+          if (!offer || offer.owned) return fail('Offer unavailable.');
           const quantity = action.quantity ?? 1;
           if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > (offer.container ? maxDropPurchaseQuantity : 1))
-            return fail('Invalid purchase quantity.', 'Quantité d’achat invalide.');
+            return fail('Invalid purchase quantity.');
           const total = offer.cost * quantity;
-          if (shop.credits < total) return fail('Insufficient career credits.', 'Crédits de carrière insuffisants.');
+          if (shop.credits < total) return fail('Insufficient career credits.');
           if (offer.container) {
             const container = inventory.testContainers?.find(entry => entry.id === offer.id);
             if (!hasContainerHash(container) || !Number.isSafeInteger(container.quantity) || container.quantity < 0 ||
                 container.quantity + quantity > 9999 || !readContainerLoot().get(offer.id)?.size)
-              return fail('Drop unavailable or stock limit reached.', 'Drop indisponible ou limite de stock atteinte.');
+              return fail('Drop unavailable or stock limit reached.');
             inventory.shopCredits = shop.credits - total;
             container.quantity += quantity;
             const batch = quantity > 1 ? nonnegative(inventory.lastPurchaseReceipt) + 1 : 0;
@@ -609,7 +889,7 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
         break;
       }
       case 'ack-purchase': {
-        if (!Number.isSafeInteger(action.number)) return fail('Invalid purchase receipt.', 'Reçu invalide.');
+        if (!Number.isSafeInteger(action.number)) return fail('Invalid purchase receipt.');
         const receipts = inventory.purchaseReceipts || [];
         const index = receipts.findIndex(receipt => receipt.number === action.number);
         if (index >= 0) receipts.splice(index, 1);
@@ -619,25 +899,31 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
         if (!Number.isSafeInteger(action.batch) || action.batch < 1 ||
             !Number.isSafeInteger(action.number) || action.number < action.batch ||
             action.number - action.batch >= maxDropPurchaseQuantity ||
-            typeof action.all !== 'boolean') return fail('Invalid purchase receipt.', 'Reçu invalide.');
+            typeof action.all !== 'boolean') return fail('Invalid purchase receipt.');
         inventory.purchaseReceipts = (inventory.purchaseReceipts || []).filter(receipt =>
           receipt.batch !== action.batch || (!action.all && receipt.number > action.number));
+        break;
+      }
+      case 'unequip': {
+        const equipped = slot && preset.items[slot.key];
+        if (equipped && equipped.id === action.id && (equipped.paint || 0) === (action.paint || 0))
+          delete preset.items[slot.key];
         break;
       }
       case 'equip': {
         const paint = action.paint ?? 0;
         if (!item || !Number.isInteger(paint) || paint < 0 || (paint && (!slot.paint || !locker.PAINTS[paint])) ||
-            !inventory.owned[slot.key + ':' + item[0] + (paint ? ':' + paint : '')])
-          return fail('Item not owned.', 'Objet non possédé.');
+            !inventory.owned[ownedKey(slot.key,item[0],paint)])
+          return fail('Item not owned.');
         if (paint || action.paint === 0 || preset.items[slot.key]?.id !== item[0])
           preset.items[slot.key] = { id: item[0], paint };
         break;
       }
       case 'favorite': {
         const paint = action.paint || 0;
-        const key = item && slot.key + ':' + item[0] + (paint ? ':' + paint : '');
+        const key = item && ownedKey(slot.key,item[0],paint);
         if (!item || !Number.isInteger(paint) || paint < 0 || !inventory.owned[key] || typeof action.enabled !== 'boolean') {
-          return fail('Item not owned.', 'Objet non possédé.');
+          return fail('Item not owned.');
         }
         const favorites = inventory.favorites ||= {};
         if (action.enabled) favorites[key] = true;
@@ -648,44 +934,44 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
         const equipped = slot && preset.items[slot.key];
         if (!slot?.paint || !equipped || equipped.id !== action.id ||
             !Number.isInteger(action.paint) || action.paint < 0 || action.paint >= locker.PAINTS.length) {
-          return fail('This paint cannot be applied.', 'Cette peinture ne peut pas être appliquée.');
+          return fail('This paint cannot be applied.');
         }
         equipped.paint = action.paint;
         break;
       }
       case 'clear':
-        if (!slot) return fail('Unknown slot.', 'Emplacement inconnu.');
+        if (!slot) return fail('Unknown slot.');
         delete preset.items[slot.key];
         break;
       case 'preset':
-        if (!Number.isInteger(action.index) || !inventory.presets[action.index]) return fail('Unknown preset.', 'Preset inconnu.');
+        if (!Number.isInteger(action.index) || !inventory.presets[action.index]) return fail('Unknown preset.');
         inventory.active = action.index;
         break;
       case 'rename':
-        if (typeof action.name !== 'string' || !action.name.trim()) return fail('Enter a preset name.', 'Saisis un nom.');
+        if (typeof action.name !== 'string' || !action.name.trim()) return fail('Enter a preset name.');
         preset.name = action.name.trim().slice(0, 32);
         break;
       case 'colors':
         if (!['blue', 'orange'].includes(action.side) || !isColor(action.primary) || !isColor(action.secondary)) {
-          return fail('Invalid colors.', 'Couleurs non valides.');
+          return fail('Invalid colors.');
         }
         preset.colors[action.side] = { primary: action.primary, secondary: action.secondary };
         break;
       case 'custom-colors':
-        if (typeof action.enabled !== 'boolean') return fail('Invalid setting.', 'Réglage non valide.');
+        if (typeof action.enabled !== 'boolean') return fail('Invalid setting.');
         preset.customColors = action.enabled;
         break;
       case 'reset-colors':
-        if (!['blue', 'orange'].includes(action.side)) return fail('Unknown team color.', 'Équipe inconnue.');
+        if (!['blue', 'orange'].includes(action.side)) return fail('Unknown team color.');
         delete preset.colors[action.side];
         break;
       case 'title':
         if (action.key !== null && !choices(state).some(title => title.key === action.key)) {
-          return fail('Title not unlocked.', 'Titre non débloqué.');
+          return fail('Title not unlocked.');
         }
         preset.title = action.key;
         break;
-      default: return fail('Unknown action.', 'Action inconnue.');
+      default: return fail('Unknown action.');
     }
     if (process.env.RLC_SESSION_TEST === '1' && process.env.APPDATA) {
       try {
@@ -706,6 +992,63 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
   };
   engine.setDayNote.rlcInventory = true;
 
+  function cleanCareerRequests(state) {
+    const social=state?.rlcInventory?.social;
+    if(!social || !state.rlcPro)return;
+    const self=entry=>entry.rankedId===state.userPlayerId || entry.id===state.userPlayerId ||
+      entry.name?.toLowerCase()===state.rlcPro.name.toLowerCase();
+    const seen=new Set();
+    social.friends=(social.friends||[]).filter(entry=>!self(entry));
+    social.requests=(social.requests||[]).filter(entry=>{
+      const key=entry.rankedId??entry.id;
+      if(self(entry)||seen.has(key))return false;
+      seen.add(key);
+      return true;
+    });
+  }
+  engine.setDayNote.cleanCareerRequests=cleanCareerRequests;
+  function inviteCareerTeammates(state) {
+    cleanCareerRequests(state);
+    if (!state || !engine.isPlayerCareer?.(state) || state.freeAgency || state.sacked) return;
+    const me = engine.playerById(state, state.userPlayerId);
+    const club = engine.teamById(state, state.userTeamId);
+    if (!me || !club || club.national || me.teamId !== club.id) return;
+    const teammates = (state.players || []).filter(player => player.id !== me.id &&
+      player.teamId === club.id && !player.retired && typeof player.name === 'string');
+    if (!teammates.length) return;
+    const social = record(state).social ??= { requests: [], friends: [] };
+    for (const player of teammates) {
+      const id = /^zen$/i.test(player.name) ? 'zen' : player.id;
+      const matchesPlayer = entry => entry.id === id || entry.rankedId === player.id;
+      if (social.friends.some(matchesPlayer) || social.requests.some(matchesPlayer)) continue;
+      social.requests.push({ id, name:player.name, rankedId:player.id, status:'pending',
+        date:state.currentDate || null, revision:(social.nextNotice || 0) + 1 });
+      engine.setDayNote.rlcRankedSocial?.socialNotice(social,'friend-request',player.name);
+    }
+  }
+
+  for (const key of ['generateLeague','migrateState','answerCareerOffer','advance','startNextSeason']) {
+    const native = engine[key];
+    if (typeof native !== 'function') continue;
+    engine[key] = Object.assign(function (state, ...args) {
+      const result = native.call(this,state,...args);
+      inviteCareerTeammates(key === 'generateLeague' ? result : state);
+      return result;
+    }, native);
+  }
+
+  function linkCareerFriend(social,state,id,name) {
+    const since = state.currentDate || null;
+    const rankedId = social.requests.find(request => request.id === id && Number.isSafeInteger(request.rankedId))?.rankedId ??
+      (id === 'zen' ? state.players?.find(player => /^zen$/i.test(player.name) && !player.retired)?.id : id);
+    if (!social.friends.some(friend => friend.id === id)) social.friends.push({ id,name,since,...(rankedId != null ? { rankedId } : {}) });
+    const links = (social.aiFriends ??= {})[id] ??= [];
+    if (!links.some(friend => friend.id === state.userPlayerId)) {
+      const owner = state.players?.find(player => player.id === state.userPlayerId);
+      links.push({ id:state.userPlayerId, name:owner?.name || 'You', since });
+    }
+  }
+
   let lineup;
   let ticket;
   let prepared;
@@ -716,9 +1059,21 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
     return ids;
   };
 
+  const sslTitle=state=>{
+    const inv=state?.rlcInventory;
+    const key=inv?.presets?.[inv.active]?.title;
+    if(!key)return;
+    const item=seasonTitles(state).find(t=>t.key===key)||starters.find(t=>t.key===key);
+    if(item?.group==='ranked'&&/SuperSonic_Legend$/i.test(item.id)&&item.display)
+      return '@you\t'+item.id+'\t'+item.display;
+  };
+  engine.rlcSslTitle=sslTitle;
   const originalTitles = engine.matchTitleLines;
   engine.matchTitleLines = function inventoryTitleLines(state, ids, ...args) {
+    const active=state.rlcRanked?.active;
+    const queued=active?.fixture?.rlcRanked&&!active.fixture.played&&active.home?.some(p=>p.id===state.userPlayerId);
     const fixture = state.pendingMatch != null ? engine.fixtureById(state, state.pendingMatch) :
+      queued ? active.fixture :
       lineup && lineup.state.rlcInventory === state.rlcInventory && lineup.state.userPlayerId === state.userPlayerId ? lineup.fixture : null;
     const mayPlay = lineup?.fixture === fixture ? lineup.playing : fixture && !fixture.spectating;
     clearTournamentTitles(state.rlcInventory, tournamentAwards(state));
@@ -728,9 +1083,13 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
     ticket = (state.locker == null || playerPreset) && fixture && !fixture.played && !fixture.spectating && mayPlay && preset
       ? { fixture: fixture.id, preset } : null;
     prepared = null;
-    const starter = ticket && [...starters, ...tournamentCatalog(state)].find(title => title.key === preset.title);
+    const starter = ticket && [...seasonTitles(state), ...starters, ...tournamentCatalog(state)].find(title => title.key === preset.title);
     const title = ticket && earned(state).find(title => title.key === preset.title);
     const lines = originalTitles.call(this, title ? { ...state, locker: { title: title.key } } : state, ids, ...args);
+    if(starter?.key.startsWith('rlc:season:'))
+      return [...lines.filter(line=>!line.startsWith('@you\t')), '@you\t'+starter.id+'\t'+starter.display];
+    const ssl=ticket&&sslTitle(state);
+    if(ssl)return [...lines.filter(line=>!line.startsWith('@you\t')),ssl];
     if (title?.key.startsWith('rlc:worlds:')) {
       return [...lines.filter(line => !line.startsWith('@you\t')), '@you\t' + title.id + '\t' + title.display];
     }
@@ -751,14 +1110,21 @@ function installInventoryEngine(engine, locker, titles, rcon, fs, path, loadThum
     const code = remembered ? remembered.split('\t')[1] : config.match(/^\s*cl_itemmod_code\s+"([^"]*)"/m)?.[1];
     const base = inheritItemOverride && enabled && code ? locker.decode(code) : null;
     const selection = locker.normalize({ on: true, presets: [preset], active: 0 });
-    const itemsCode = locker.codeFor(selection, base, null, body);
+    const car=preset.items?.body;
+    const selectedBody=car && locker.itemIn('body',car.id) ? car : null;
+    const itemsCode = locker.codeFor(selection, base, null, selectedBody?.id || body);
     const colors = Object.entries(preset.customColors === false ? {} : preset.colors || {}).filter(([side, value]) =>
       ['blue', 'orange'].includes(side) && isColor(value?.primary) && isColor(value?.secondary));
-    if (!colors.length) return itemsCode;
+    if (!colors.length && !selectedBody) return itemsCode;
     const decoded = itemsCode ? locker.decode(itemsCode) : base;
     const deck = Object.fromEntries(['blue', 'orange'].map(side => [
       side, { items: {}, wheelTeam: 0, ...decoded?.[side] }
     ]));
+    if(selectedBody)for(const team of Object.values(deck)){
+      team.items={...team.items,0:{id:selectedBody.id,paint:selectedBody.paint||0}};
+      const decal=team.items[1] && locker.itemIn('decal',team.items[1].id);
+      if(decal?.[2] && Number(decal[2])!==selectedBody.id)delete team.items[1];
+    }
     for (const [side, value] of colors) {
       deck[side].colors = { primary: rgb(value.primary), secondary: rgb(value.secondary) };
     }

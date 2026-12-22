@@ -126,7 +126,7 @@ function installHomePreview() {
     .rlc-home-preview .stand-card .stand-clip {
       display:block; min-width:0; min-height:0; height:auto;
       max-height:min(56vh,590px); overflow:auto; padding:0 14px 12px;
-      scrollbar-color:var(--raise-line) var(--panel); overscroll-behavior:contain;
+      overscroll-behavior:contain;
     }
     .rlc-home-preview .stand-card .stand-clip .tbl { table-layout:auto; }
     .rlc-home-preview .stand-card .stand-clip .tbl thead th {
@@ -140,7 +140,27 @@ function installHomePreview() {
     .rlc-home-preview .stand-event { min-width:0; min-height:0; overflow:visible; }
     .rlc-home-preview .stand-event .gfx {
       position:relative; inset:auto; padding:12px; min-height:210px;
-      background:var(--navy-1); color:var(--text);
+      color:var(--text);
+    }
+    html[data-rlc-layout] #app .rlc-home-preview .stand-event :is(.gfx,.dg):not(.gfx-poster,.gfx-source-poster,.duel-poster) {
+      background:none!important; border-color:transparent; box-shadow:none;
+      padding-inline:0;
+    }
+    html[data-rlc-layout] #app .rlc-home-preview .stand-event .gfx-title {
+      color:var(--text); font-size:clamp(1.05rem,1.15vw,1.35rem);
+      font-weight:800; letter-spacing:.025em; line-height:1.15;
+    }
+    html[data-rlc-layout] #app .rlc-home-preview .stand-event .gfx-event {
+      color:var(--accent); font-size:.78rem; font-weight:700; letter-spacing:.14em;
+      margin-top:4px;
+    }
+    html[data-rlc-layout] #app .rlc-home-preview .gfx-group .gfx-grouphead {
+      background:linear-gradient(100deg,var(--accent),color-mix(in srgb,var(--accent) 78%,var(--text)))!important;
+      font-size:.73rem; font-weight:800; letter-spacing:.08em; line-height:1.25;
+      padding-block:4px; height:auto;
+    }
+    .rlc-home-preview .gfx-grouphead .gfx-cols {
+      font-size:.61rem; letter-spacing:.055em;
     }
     .rlc-home-preview .stand-event .gfx:has(.brk-board,.gfx-groups) { min-width:min(38rem,84vw); }
     .rlc-home-preview .stand-event :is(.brk-name,.gfx-name) {
@@ -151,7 +171,7 @@ function installHomePreview() {
       --q-mine:color-mix(in srgb,var(--accent) 19%,var(--panel)); --q-up:color-mix(in srgb,var(--accent) 68%,var(--blue)); --q-low:color-mix(in srgb,var(--accent) 50%,var(--teal));
     }
     html[data-rlc-layout] .stand-screen .sb-left .tbl { font-variant-numeric:tabular-nums; }
-    html[data-rlc-layout] .stand-screen .sb-left .tbl .tname {
+    html[data-rlc-layout] .stand-screen .sb-left .tbl:not(.sb-groups .tbl) .tname {
       white-space:normal; overflow-wrap:anywhere;
     }
     :is(.rlc-home-preview,html[data-rlc-layout] .stand-screen) .stand-clip .tbl tr.me td {
@@ -160,13 +180,13 @@ function installHomePreview() {
     :is(.rlc-home-preview,html[data-rlc-layout] .stand-screen) .tbl td.pts {
       color:var(--gold); font-variant-numeric:tabular-nums;
     }
+    html[data-rlc-layout] :is(.stand-event,.sb-bracket) .gfx:is(.gfx-bracket,:has(.brk-board)) {
+      background:var(--panel);
+    }
     html[data-rlc-layout] .stand-screen .sb-bracket :is(.brk-head,.brk-letter) {
       color:var(--text);
     }
     html[data-rlc-layout] .stand-screen .sb-bracket .brk-links { color:var(--raise-line); }
-    html[data-rlc-layout] .stand-screen .sb-bracket .brk-score {
-      background:var(--raise); color:var(--text);
-    }
     .rlc-home-preview .home-pair .notif { height:auto; max-height:190px; overflow:auto; }
     .rlc-home-preview .home-pair .news-panel { padding:0; }
     .rlc-home-preview .home-pair .news-panel .hero { min-height:112px; border-radius:0 0 8px 8px; }
@@ -191,33 +211,122 @@ function installHomePreview() {
     }
     .rlc-match-team { display:flex; align-items:center; gap:clamp(6px,1vw,14px); min-width:0;
       font-size:clamp(1.02rem,1.7vw,1.6rem); font-weight:700; overflow-wrap:anywhere; }
-    .rlc-match-team:last-child { flex-direction:row-reverse; text-align:right; }
-    .rlc-match-team .crest { width:clamp(30px,5vw,68px); height:clamp(30px,5vw,68px); }
+    .rlc-home-match .rlc-match-team {
+      flex-direction:column; text-align:center; gap:9px; line-height:1.12;
+      font-size:clamp(1rem,1.35vw,1.45rem); text-transform:uppercase;
+    }
+    .rlc-match-team .crest { width:clamp(48px,5vw,84px); height:clamp(48px,5vw,84px); object-fit:contain; }
     .rlc-match-versus { color:var(--text-dim); font-size:var(--f-body); }
     .rlc-home-match .rlc-match-bench { color:var(--gold); margin-bottom:12px; }
     .rlc-home-match .rlc-match-actions { display:flex; align-items:stretch; gap:10px; flex-wrap:wrap; }
     .rlc-home-match .rlc-match-action {
-      appearance:none; color:var(--text); font:inherit; font-weight:700;
+      flex:1 1 8rem; appearance:none; color:var(--text); font:inherit; font-weight:700;
+      text-transform:uppercase; letter-spacing:.045em; min-height:44px;
       border:1px solid var(--raise-line); border-radius:4px; padding:9px 16px; background:transparent; cursor:pointer;
     }
     .rlc-home-match .rlc-match-action[data-action="play-match"] {
       border-color:var(--accent); background:var(--accent); color:var(--accent-ink);
-      border-top-right-radius:9px; min-width:min(100%,160px);
+      box-shadow:0 3px 14px color-mix(in srgb,var(--accent) 15%,transparent);
     }
     .rlc-home-match .rlc-match-action:hover:not(:disabled) { filter:brightness(1.14); }
     .rlc-home-match .rlc-match-action:disabled { opacity:.58; cursor:default; }
+    /* Keep the match spotlight distinct from the supporting panels. */
+    html[data-rlc-layout] .rlc-home-preview :is(.card,.home-pair > .card,.tile[data-key="training"]):not(.rlc-home-match) {
+      background:linear-gradient(155deg,var(--panel-2),var(--panel) 64%);
+      border:1px solid var(--rule); border-radius:9px;
+      box-shadow:inset 0 1px #ffffff08,0 6px 16px #020d191c;
+    }
+    html[data-rlc-layout] .rlc-home-preview :is(.card-h,.rlc-home-match > h2) {
+      background:transparent; border-bottom:0; color:var(--text); min-width:0;
+    }
+    html[data-rlc-layout] .rlc-home-preview .rlc-home-panel-title {
+      display:inline-flex; align-items:center; gap:10px; color:var(--text);
+      font-size:clamp(1rem,1.25vw,1.28rem); font-weight:750; letter-spacing:.015em;
+    }
+    html[data-rlc-layout] #app .rlc-home-preview :is(.stand-clip,.stand-event,.notif,.notif .msg:not(:hover):not(:focus-visible)) {
+      background:transparent!important; box-shadow:none!important;
+      scrollbar-color:var(--raise-line) transparent!important;
+    }
+    html[data-rlc-layout] #app .rlc-home-preview :is(.stand-clip,.notif)::-webkit-scrollbar-track {
+      background:transparent!important;
+    }
+    html[data-rlc-layout] .rlc-home-preview .card-h .rlc-home-panel-title {
+      font-size:clamp(1.3rem,1.55vw,1.75rem); letter-spacing:.025em;
+      text-transform:uppercase; font-weight:800; font-style:italic;
+      flex:1 1 auto;
+    }
+    .rlc-home-preview .card-h .rlc-home-panel-title::after {
+      content:""; flex:1; height:1px; margin-inline-start:5px;
+      background:linear-gradient(90deg,var(--accent),transparent);
+    }
+    .rlc-home-preview .rlc-home-match { isolation:isolate; overflow:clip; }
+    .rlc-home-preview .rlc-home-match::before { display:none; }
+    .rlc-home-match .rlc-crest-art {
+      position:absolute; inset:0; z-index:-1; pointer-events:none; overflow:hidden;
+      mask-image:linear-gradient(transparent,#000 38%,#000 62%,transparent);
+    }
+    .rlc-home-match .rlc-crest-art .crest {
+      position:absolute; top:50%; transform:translateY(-50%); opacity:.12;
+      width:42%; height:130%; object-fit:contain; filter:saturate(.7);
+    }
+    .rlc-crest-art .crest:first-child { left:-9%; }
+    .rlc-crest-art .crest:last-child { right:-9%; }
+    .rlc-home-match .rlc-match-teams .rlc-match-versus {
+      font-size:clamp(1.4rem,2vw,2rem); font-style:italic; color:var(--accent);
+      text-shadow:0 0 18px color-mix(in srgb,var(--accent) 45%,transparent);
+    }
+    .rlc-home-match .rlc-match-team .crest {
+      filter:drop-shadow(0 5px 7px #03102280);
+    }
+    html[data-rlc-layout] .rlc-home-preview .rlc-home-match {
+      border:1px solid var(--raise-line); border-radius:10px;
+      background:radial-gradient(ellipse at 75% 35%,color-mix(in srgb,var(--accent) 16%,transparent),transparent 65%),
+        linear-gradient(118deg,var(--panel-2),var(--navy-1));
+    }
+    .rlc-home-preview .rlc-home-match h2 {
+      display:flex; flex-wrap:wrap; align-items:center; gap:6px 16px;
+      font-size:clamp(1.3rem,1.55vw,1.75rem);
+    }
+    .rlc-home-match h2 .rlc-home-panel-title {
+      flex:1; white-space:nowrap; font-size:inherit; text-transform:uppercase;
+      font-style:italic; letter-spacing:.025em;
+    }
+    .rlc-home-match h2 .rlc-home-panel-title::after {
+      content:""; flex:1; height:1px; background:linear-gradient(90deg,var(--accent),transparent);
+    }
+    .rlc-home-match .rlc-match-date {
+      font-size:.9rem; font-weight:600; color:var(--text-dim); text-transform:uppercase;
+    }
+    .rlc-home-match .rlc-match-meta {
+      color:var(--accent); font-weight:700; letter-spacing:.085em; text-transform:uppercase;
+    }
+    .rlc-home-match .rlc-match-teams {
+      align-items:start; gap:8px; margin-block:clamp(14px,2.2vh,26px);
+    }
+    .rlc-home-match .rlc-match-versus {
+      display:grid; justify-items:center; align-content:center; gap:4px;
+      min-height:clamp(48px,5vw,84px); font-weight:800;
+    }
+    .rlc-home-match .rlc-match-versus small {
+      font-weight:700; line-height:1.2; font-size:.8rem; font-style:normal;
+      color:var(--text-dim); letter-spacing:.1em; text-shadow:none;
+    }
+    html[data-rlc-layout] .rlc-home-preview .home-pair .notif .msg {
+      border-radius:0; border-bottom:1px solid var(--rule);
+      padding:10px 12px; margin:0;
+    }
     @media (prefers-reduced-motion: no-preference) {
       .rlc-home-preview :is(.rlc-match-action,.ptab) {
         transition:background-color .16s ease, border-color .16s ease, filter .16s ease, transform var(--t-move);
       }
-      .rlc-home-preview :is(.stand-card[data-action="stand-open"],.tile[data-key="training"][data-action]) {
+      .rlc-home-preview :is(.stand-card[data-action="stand-open"],.tile[data-key="training"][data-action],.rlc-library) {
         transition:transform var(--t-move);
       }
-      .rlc-home-preview :is(.stand-card[data-action="stand-open"],.tile[data-key="training"][data-action]):hover,
+      .rlc-home-preview :is(.stand-card[data-action="stand-open"],.tile[data-key="training"][data-action],.rlc-library):hover,
       .rlc-home-preview .rlc-match-action:enabled:hover {
         transform:scale(1.01);
       }
-      .rlc-home-preview :is(.stand-card[data-action="stand-open"],.tile[data-key="training"][data-action]):active,
+      .rlc-home-preview :is(.stand-card[data-action="stand-open"],.tile[data-key="training"][data-action],.rlc-library):active,
       .rlc-home-preview .rlc-match-action:active {
         transform:none;
       }
@@ -283,14 +392,20 @@ function installHomePreview() {
     const other = teamById(fixture.homeId === sideOf(fixture) ? fixture.awayId : fixture.homeId);
     if (!ours || !other) return;
     const competition = compOf(fixture)?.name || career.leagueName;
-    const metadata = [competition,fmtDate(fixture.date),fixture.bestOf > 0 ? 'BO' + fixture.bestOf : '']
-      .filter(Boolean).map(esc).join(' · ');
+    const score = fixture.games?.length ? tl('Series {a}&ndash;{b}', {
+      a: (fixture.homeId === ours.id ? fixture.homeWins : fixture.awayWins) || 0,
+      b: (fixture.homeId === ours.id ? fixture.awayWins : fixture.homeWins) || 0
+    }).replace(/&ndash;/g, '–') : '';
+    const format = fixture.bestOf > 0 ? '<small>BO' + esc(String(fixture.bestOf)) + '</small>' : '';
     const team = club => '<div class="rlc-match-team">' + crest(club,'big') + '<span>' + esc(club.name) + '</span></div>';
     const panel = document.createElement('section');
     panel.className = 'card rlc-home-match';
-    panel.innerHTML = '<h2>' + esc(localLabel('Next match','Prochain match')) + '</h2><p class="rlc-match-meta">' + metadata +
-      '</p><div class="rlc-match-teams">' + team(ours) + '<span class="rlc-match-versus">' +
-      esc(tl('VS')) + '</span>' + team(other) + '</div>';
+    panel.innerHTML = '<div class="rlc-crest-art" aria-hidden="true">' + crest(ours,'big') + crest(other,'big') +
+      '</div><h2>' + esc(localLabel('Next match','Prochain match')) +
+      '<span class="rlc-match-date">' + esc(fmtDate(fixture.date)) + '</span></h2>' +
+      '<p class="rlc-match-meta">' + esc(competition || '') + '</p>' +
+      '<div class="rlc-match-teams">' + team(ours) + '<span class="rlc-match-versus">' +
+      esc(score || tl('VS')) + format + '</span>' + team(other) + '</div>';
     if (match) {
       const buttons = [...match.querySelectorAll(':scope > button')];
       if (!buttons.length || buttons.some(button => !button.querySelector('.mc-title'))) return;
@@ -351,6 +466,14 @@ function installHomePreview() {
       }
     }
     compactMatch(left);
+    for (const heading of grid.querySelectorAll('.card-h,.tile[data-key="training"] .tile-title,.rlc-home-match > h2')) {
+      const title = [...heading.childNodes].find(node => node.nodeType === 3 && node.textContent.trim());
+      if (!title) continue;
+      const badge = document.createElement('span');
+      badge.className = 'rlc-home-panel-title';
+      badge.textContent = title.textContent.trim();
+      title.replaceWith(badge);
+    }
     return template.innerHTML;
   };
   let wasHome = false;
@@ -358,7 +481,26 @@ function installHomePreview() {
   const nativeRender = render;
   render = function renderVisuals(...args) {
     syncVisualStyle();
-    const result = nativeRender.apply(this,args);
+    // Limit ID indexes to this synchronous preview. No stale entries after a state swap.
+    const career=typeof C==='function'?C():null;
+    const people=typeof playerById==='function'?playerById:null,clubs=typeof teamById==='function'?teamById:null;
+    const indexed=(list,native)=>{
+      let index,reads=0;
+      return function(id){
+        if(++reads<8)return native.apply(this,arguments);
+        if(!index)index=new Map(list.map(row=>[row.id,row]));
+        return index.get(id)??native.apply(this,arguments);
+      };
+    };
+    let result;
+    try{
+      if(people&&career?.players?.length)playerById=indexed(career.players,people);
+      if(clubs&&career?.teams?.length)teamById=indexed(career.teams,clubs);
+      result=nativeRender.apply(this,args);
+    }finally{
+      if(people)playerById=people;
+      if(clubs)teamById=clubs;
+    }
     const grid = document.querySelector('#app .rlc-home-preview');
     const view = grid ? [...grid.querySelectorAll('.stand-card button.active')]
       .map(button => button.dataset.view || button.textContent.trim()).join('|') : '';

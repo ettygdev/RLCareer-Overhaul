@@ -1,6 +1,6 @@
 'use strict';
 
-function installCameraBridge(engine, fs, path, profileData, pluginBase64, lookup, recordOvertime = false, rcon = {}, logoDirectory, rasterizeLogo, hudGlyphs, hudArt, formatHeader, compactHud = false, publishQuickChat, preparePostmatch, officials, allowTimeout) {
+function installCameraBridge(engine, fs, path, profileData, pluginBase64, lookup, recordOvertime = false, rcon = {}, logoDirectory, rasterizeLogo, hudGlyphs, hudArt, formatHeader, compactHud = false, publishQuickChat, preparePostmatch, officials, allowTimeout, overlayPreference, externalCrest) {
   if (!engine?.sideLineup || !engine.userSideId || !engine.lineupFor) return 'waiting-engine';
   if (engine.sideLineup.rlcCameraBridge) return 'already-installed';
   const normalize = name => String(name).normalize('NFKD').replace(/[^a-z0-9]/gi, '').toLowerCase();
@@ -9,6 +9,12 @@ function installCameraBridge(engine, fs, path, profileData, pluginBase64, lookup
   const dll = Buffer.from(pluginBase64, 'base64');
   const processNonce = process.env.RLC_INVENTORY_LAUNCH_TOKEN || String(process.pid);
   const previousPluginHashes = new Set([
+    'a632c923b453d0e77c2eb1cf48168244006d74b4171900807f98f167154ad87c',
+    'b7d34402ba65e028ffa139baaf5dff01729857199a3d4112efc90316b349ace2',
+    'ba8573cb54a0fcb55e452ad7eeead79283bdcb11f1200afb05e0ec2411d21b20',
+    'b59fc3abd3b8f63596460fe7fdfb495af14d8170d9777eb0e648330a6b303daa',
+    'e9aa0ed81c578b233451354c4d1755e8653a2b5a88b4852de3a07dc30d0709b8',
+    '05f0b94255d54594ad89d832fa91b1532179cfd402f9a04f64229f5ed09b6198',
     'f95b052c57854a1c169957d1765a348cab6df687c7dfed8b6afa70a542cb511c',
     'c86249bb12dc20039cf6ae02702b7631ef665c99f0a80a7fcf194316d1e5a6a0',
     '8cd9463f4ade7bc95304af310472dd94773a40f32afbe5b93dd61743a3a279cf',
@@ -107,8 +113,10 @@ function installCameraBridge(engine, fs, path, profileData, pluginBase64, lookup
     if (ourSide == null) return [];
     const away = engine.teamById(state, fixture.homeId === ourSide ? fixture.awayId : fixture.homeId);
     if (!away) return [];
-    const ids = [...own, ...engine.lineupFor(state, away, fixture)].filter(id => fixture.spectating || id !== state.userPlayerId);
-    const size = fixture.spectating ? 6 : 5;
+    const opponents = engine.lineupFor(state, away, fixture);
+    if (!Array.isArray(opponents) || own.length !== opponents.length || own.length < 1 || own.length > 3) return [];
+    const ids = [...own, ...opponents].filter(id => fixture.spectating || id !== state.userPlayerId);
+    const size = own.length * 2 - Number(!fixture.spectating);
     const roster = ids.map(id => {
       const player = engine.playerById(state, id);
       return { name: wireName(player?.name || ''), isPublic: player?.real === true && !player.custom && !player.isUser,
@@ -148,6 +156,9 @@ function installCameraBridge(engine, fs, path, profileData, pluginBase64, lookup
     return ids;
   };
   lineup.rlcCameraBridge = true;
+  lineup.rlcInstallCamera = directory => {
+    try { installPlugin(directory); } catch (error) { warn(error); }
+  };
   engine.sideLineup = lineup;
 
   const originalWrite = fs.writeFileSync;
@@ -166,9 +177,29 @@ function installCameraBridge(engine, fs, path, profileData, pluginBase64, lookup
     if (typeof file !== 'string' || !/[\\/]data[\\/]rlcareermode[\\/]locker\.txt$/i.test(file)) return output;
     const dir = path.dirname(file);
     matchDirectory = dir;
-    publishQuickChat?.(dir);
+    const match = engine.setDayNote?.rlcRankedMatch?.();
+    const tactic=current?.state?.social?.yTactic;
+    publishQuickChat?.(dir, false, match?.partyNames || [], !match && tactic && !current.fixture.spectating &&
+      tactic.club===current.state.userTeamId && tactic.date===current.state.currentDate ? tactic.plan : '');
     const target = path.join(dir, 'inventory-cameras.tsv');
     try {
+      if (match) {
+        for (const name of ['inventory-officials.txt','inventory-officials-break.txt',
+          'inventory-intermission.txt','inventory-result-frame.txt','inventory-result-view.txt','inventory-music.txt']) {
+          const file = path.join(dir,name);
+          if (fs.existsSync(file)) atomicWrite(file,'');
+        }
+        try { installPlugin(dir); } catch (error) { warn(error); }
+        const bots = [...match.home.slice(1), ...match.away].map(player => wireName(player.name));
+        if ([1, 3, 5].includes(bots.length) && bots.every(Boolean) &&
+            new Set(bots.map(name => name.toLowerCase())).size === bots.length) {
+          const expires = Date.now() + 7200000;
+          atomicWrite(target, [processNonce + '-' + match.fixture.id + '-0 ' + expires + ' ' +
+            bots.length + ' 1 1 0 0 ranked', ...bots, '\t', '\t', '', '0', ''].join('\n'));
+        } else if (fs.existsSync(target)) atomicWrite(target, '');
+        last = current = null;
+        return output;
+      }
       if (recordOvertime) { try { installPlugin(dir); } catch (error) { warn(error); } }
       if (!current?.fixture || current.fixture.played || (!current.fixture.spectating && !compactHud)) {
         if (fs.existsSync(target)) atomicWrite(target, '');
@@ -205,6 +236,7 @@ function installCameraBridge(engine, fs, path, profileData, pluginBase64, lookup
         .map((id, index) => {
           const team = engine.teamById(state, id);
           const name = typeof team?.name === 'string' ? wireName(team.name).slice(0, 64) : '';
+          const replacement = team && !team.national && !team.nation && externalCrest?.(team);
           let asset = '';
           if (logoDirectory && typeof team?.logo === 'string' &&
               /^[^/\\:?#]+\.png$/i.test(team.logo)) {
@@ -212,9 +244,10 @@ function installCameraBridge(engine, fs, path, profileData, pluginBase64, lookup
               asset = cacheCrest(fs.readFileSync(path.join(logoDirectory, team.logo)));
             } catch { /* Keep the team name when an asset is unavailable. */ }
           }
-          if (!asset && rasterizeLogo && typeof team?.logo === 'string' &&
-              (/^[^/\\:?#]+\.svg$/i.test(team.logo) || /^custom:[a-f0-9]{20}$/.test(team.logo))) {
-            deferredCrests.push({ index, name, logo: team.logo });
+          if (rasterizeLogo && (replacement || (!asset && typeof team?.logo === 'string' &&
+              (/^[^/\\:?#]+\.svg$/i.test(team.logo) || /^custom:[a-f0-9]{20}$/.test(team.logo) ||
+               team.logo.startsWith('btier:'))))) {
+            deferredCrests.push({ index, name, logo: replacement || team.logo });
           }
           return name + '\t' + asset;
         });
@@ -268,13 +301,13 @@ function installCameraBridge(engine, fs, path, profileData, pluginBase64, lookup
     }
     return output;
   };
-  if (recordOvertime) {
+  if (recordOvertime || typeof overlayPreference === 'function') {
     const send = rcon.send;
     rcon.send = function overtimeRequest(commands, ...args) {
       const arm = commands?.find?.(command => typeof command === 'string' &&
-        /^rlcareer_arm \d+(?: spectate)?$/.test(command));
+        /^rlcareer_arm \d+(?: spectate(?: bench)?)?$/.test(command));
       const fixture = current?.fixture;
-      if (arm && matchDirectory && fixture && String(fixture.id) === arm.split(' ')[1]) {
+      if (recordOvertime && arm && matchDirectory && fixture && String(fixture.id) === arm.split(' ')[1]) {
         try {
           const token = processNonce + '-' + fixture.id + '-' + ((fixture.games?.length ?? 0) + 1);
           const file = path.join(matchDirectory, 'inventory-overtime-request.txt');
@@ -282,6 +315,11 @@ function installCameraBridge(engine, fs, path, profileData, pluginBase64, lookup
             atomicWrite(file, token + ' ' + (Date.now() + 2 * 60 * 60 * 1000) + '\n');
           }
         } catch (error) { warn(error); }
+      }
+      if (arm && fixture && !fixture.rlcRanked && typeof overlayPreference === 'function') {
+        return Promise.resolve().then(overlayPreference).catch(() => null).then(preference =>
+          send.call(this, commands.flatMap(command => command === arm
+            ? ['rlcareercameras_hud ' + (preference === 'hub' ? '0' : '1'),command] : [command]), ...args));
       }
       return send.call(this, commands, ...args);
     };

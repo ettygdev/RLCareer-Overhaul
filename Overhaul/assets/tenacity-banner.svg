@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 300" preserveAspectRatio="xMidYMid slice">
+    <defs>
+      <radialGradient id="violet"><stop stop-color="#6948c8"/><stop offset="1" stop-color="#6948c8" stop-opacity="0"/></radialGradient>
+      <radialGradient id="blue"><stop stop-color="#1488bc"/><stop offset="1" stop-color="#1488bc" stop-opacity="0"/></radialGradient>
+    </defs>
+    <rect width="900" height="300" fill="#10182f"/>
+    <ellipse cx="760" cy="68" rx="440" ry="180" fill="url(#violet)"/>
+    <ellipse cx="715" cy="277" rx="430" ry="158" fill="url(#blue)"/>
+    <g fill="none" stroke-opacity=".48">
+      <ellipse cx="690" cy="140" rx="230" ry="148" stroke="#77dbff" transform="rotate(-20 690 140)"/>
+      <ellipse cx="750" cy="163" rx="245" ry="161" stroke="#ad8cff" transform="rotate(-25 750 163)"/>
+    </g>
+    <text x="58" y="167" fill="#edfaff" font-family="Arial,sans-serif" font-weight="900" font-size="66">TENACITY<tspan fill="#80e6ff">TV</tspan></text>
+  </svg>

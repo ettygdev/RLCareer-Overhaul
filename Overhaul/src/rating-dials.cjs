@@ -42,8 +42,11 @@ function installRatingDials() {
     return edit(card.call(this,id,...args),root=>{
       const badge=root.querySelector('.pc-rating'), view=viewOf(id);
       const poise=root.querySelector('.pc-lines .rlc-poise');
-      if (badge && view.ratingKnown && Number.isFinite(view.rating) && !badge.classList.contains('you')) {
-        const html=dial(view.rating,'OVR',true);
+      const own=badge?.classList.contains('you');
+      const displayed=own ? badge.textContent.trim() : '';
+      const overall=own ? (displayed ? Number(displayed) : NaN) : view.rating;
+      if (badge && (own || view.ratingKnown) && Number.isFinite(overall)) {
+        const html=dial(overall,'OVR',true);
         if (poise) { poise.outerHTML='<span class="rlc-rating-pair">'+html+poise.outerHTML+'</span>'; badge.remove(); }
         else badge.outerHTML=html;
       }

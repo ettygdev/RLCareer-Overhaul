@@ -6,7 +6,33 @@ import struct
 import sys
 
 
-def install(executable, icon):
+def version_resource(version):
+    major, minor, patch = map(int, version.split("."))
+    def wide(text):
+        return (text + "\0").encode("utf-16le")
+
+    def block(key, value=b"", children=(), binary=False):
+        data = bytearray(struct.pack("<HHH", 0, len(value) if binary else len(value)//2, int(not binary)))
+        data.extend(wide(key))
+        for item in (value, *children):
+            data.extend(bytes(-len(data) % 4))
+            data.extend(item)
+        struct.pack_into("<H", data, 0, len(data))
+        return bytes(data)
+
+    product = "RLCareer Overhaul"
+    fields = dict(CompanyName="Ettyg99", FileDescription=product, FileVersion=version,
+                  InternalName="RLCareer-Overhaul", OriginalFilename="RLCareer-Overhaul.exe",
+                  ProductName=product, ProductVersion=version, LegalCopyright="Copyright Ettyg99")
+    strings = block("040904B0", children=[block(k,wide(v)) for k,v in fields.items()])
+    translation = block("Translation", struct.pack("<HH",1033,1200), binary=True)
+    numbers = (major << 16 | minor, patch << 16)
+    fixed = struct.pack("<13I",0xFEEF04BD,0x10000,*numbers,*numbers,0x3f,0,0x40004,1,0,0,0)
+    return block("VS_VERSION_INFO",fixed,[block("StringFileInfo",children=[strings]),
+                 block("VarFileInfo",children=[translation])],binary=True)
+
+
+def install(executable, icon, version):
     api = c.WinDLL("kernel32", use_last_error=True)
     api.BeginUpdateResourceW.argtypes = (w.LPCWSTR, w.BOOL)
     api.BeginUpdateResourceW.restype = w.HANDLE
@@ -57,6 +83,9 @@ def install(executable, icon):
         for group_id in group_names or [1]:
             if not api.UpdateResourceW(handle, 14, group_id, 1033, group, len(group)):
                 raise c.WinError(c.get_last_error())
+        metadata = version_resource(version)
+        if not api.UpdateResourceW(handle, 16, 1, 1033, metadata, len(metadata)):
+            raise c.WinError(c.get_last_error())
         completed = True
     finally:
         if not api.EndUpdateResourceW(handle, not completed):
@@ -64,4 +93,4 @@ def install(executable, icon):
 
 
 if __name__ == "__main__":
-    install(Path(sys.argv[1]).resolve(), Path(sys.argv[2]))
+    install(Path(sys.argv[1]).resolve(), Path(sys.argv[2]), sys.argv[3])

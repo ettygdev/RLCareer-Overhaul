@@ -55,6 +55,13 @@ constexpr auto rejectFriendNoticeEvent = "Function TAGame.GFxData_NotificationMa
 constexpr auto acceptFriendRowEvent = "Function TAGame.GFxData_Notification_TA.ClickAccept";
 constexpr auto rejectFriendRowEvent = "Function TAGame.GFxData_Notification_TA.ClickDeny";
 constexpr auto friendsListShownEvent = "Function TAGame.GFxData_Friends_TA.OnFriendsListShown";
+constexpr auto platformFriendsReadEvent = "Function TAGame.GFxData_Friends_TA.GetSortedPlatformFriends";
+constexpr auto careerPartyEligibilityEvent = "Function TAGame.GFxData_Party_TA.CanSendPartyInviteToUser";
+constexpr auto recentPlayersEvent = "Function TAGame.GFxData_Friends_TA.DownloadRecentPlayers";
+constexpr auto recentPlayersComplete = "Function TAGame.GFxData_Friends_TA.DownloadRecentPlayersComplete";
+constexpr auto recentPlayersUpdated = "Function TAGame.GFxData_Friends_TA.UpdateRecentPlayerList";
+constexpr auto inviteFriendEvent = "Function TAGame.GFxData_Friends_TA.InviteEpicFriend";
+constexpr auto inviteFriendPinEvent = "Function TAGame.GFxData_Friends_TA.InviteEpicFriendWithPin";
 constexpr auto dropEquipEvent = "Function TAGame.GFxData_MultiItemDrops_TA.EquipNow";
 constexpr auto dropCanEquipEvent = "Function TAGame.GFxData_MultiItemDrops_TA.CanEquipNow";
 constexpr auto dropCanEquipProductEvent = "Function TAGame.GFxData_MultiItemDrops_TA.CanEquipNowByProduct";
@@ -71,12 +78,14 @@ constexpr std::array shopDropIds{5298, 5299, 5300, 5301, 5302, 5303};
 constexpr wchar_t careerPurchaseButtonName[] = L"OverhaulCareerShopPurchase";
 constexpr auto crateClickEvent = "Function TAGame.GFxData_Privileges_TA.TryToUsePsyNet";
 constexpr auto cratePreviewQuery = "Function TAGame.GFxData_LocalPlayer_TA.HasContainerToOpen";
+constexpr auto receiptOpenEvent = "Function TAGame.GFxShell_TA.ExitToOpenContainer";
 constexpr auto cratePreviewClear = "Function TAGame.GFxData_LocalPlayer_TA.ClearContainerToOpen";
 
 struct Name { int index, number; };
 struct Array { std::uintptr_t data; int count, capacity; };
 // An Unknown-platform persona used only by the career's friends-list view.
 constexpr std::uint64_t zenPersonaUid = 0x524C435F5A454E01ull;
+constexpr std::uint64_t careerPersonaBase = 0x524C435200000000ull;
 struct CareerPersonaId {
     std::uint64_t uid = zenPersonaUid;
     std::uint8_t rest[0x40]{};
@@ -179,7 +188,7 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
     bool shopQuantityReady_ = false, friendControlsReady_ = false;
     std::uintptr_t zenNotification_ = 0, zenNotificationManager_ = 0;
     int zenNotificationId_ = 0;
-    ULONGLONG zenNoticeAttemptAfter_ = 0, zenResponseUntil_ = 0;
+    ULONGLONG zenNoticeAttemptAfter_ = 0, zenResponseUntil_ = 0, zenAcknowledgeAfter_ = 0;
     std::string zenNoticeOwner_, zenNoticeKey_, zenToastKey_;
     std::string zenNoticeStatus_, zenFriendsStatus_;
     std::uintptr_t zenProjectedFriends_ = 0;
@@ -214,6 +223,7 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
     int previewStock_ = -1;
     std::uintptr_t crateUiView_ = 0;
     bool cratePreviewHidden_ = false, rarityPreviewDetached_ = false;
+    bool cratePreviewNeedsRearm_ = false;
     bool crateOpenFocused_ = false;
     std::optional<WORD> previousCrateButtons_;
     std::array<int, 3> crateInputKeys_{};
@@ -223,6 +233,8 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
     ULONGLONG directPreviewDeadline_ = 0, crateNoticeDeadline_ = 0;
     int crateNoticeReceipt_ = 0, crateNoticeAttempted_ = 0;
     bool crateNoticeSeen_ = false;
+    struct CrateAcknowledgment { std::string owner; int number; ULONGLONG retryAt = 0; };
+    std::optional<CrateAcknowledgment> crateAcknowledgment_;
     std::uint32_t noticeContainerHash_ = 0;
     struct NativeCrateFlow {
         std::uintptr_t mtx = 0, drops = 0, set = 0, preview = 0;
@@ -264,6 +276,17 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
     std::map<std::uintptr_t, NativeShopReceipt> nativeShopReceipts_;
     int queuingReceiptNumber_ = 0;
     std::uint32_t pendingHash_ = 0;
+    int nativeGarageSlot_ = -1;
+    ULONGLONG nativeGarageUntil_ = 0;
+    struct ShopDropOpening {
+        int number, product;
+        std::uint32_t hash, noticeHash;
+        std::string owner;
+        ULONGLONG deadline, previewRetryAt;
+        bool sent = false;
+    };
+    std::optional<ShopDropOpening> shopDropOpening_;
+    std::optional<ShopDropOpening> recentShopDrop_;
     int garageSlot_ = -1;
     ULONGLONG pendingUntil_ = 0;
     Name nativeTitle_{}, list_{}, selector_{}, id_{}, text_{}, color_{}, glow_{}, selected_{};
@@ -355,9 +378,13 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         return !gameWrapper->IsInOnlineGame() && !gameWrapper->IsInFreeplay() &&
             !gameWrapper->IsInReplay() && !gameWrapper->GetGameEventAsServer();
     }
+    // Unreal name indices live for the process. Retry misses after package loads.
+    std::map<std::string,Name> resolvedNames_;
     Name findName(const char* label) {
+        if(auto it=resolvedNames_.find(label);it!=resolvedNames_.end())return it->second;
         const int index = gameWrapper->GetFNameIndexByString(label);
-        return index >= 0 && canonicalId(gameWrapper->GetFNameByIndex(index)) == canonicalId(label) ? Name{index, 0} : Name{-1, 0};
+        if(index<0 || canonicalId(gameWrapper->GetFNameByIndex(index))!=canonicalId(label))return Name{-1,0};
+        return resolvedNames_.emplace(label,Name{index,0}).first->second;
     }
     std::uintptr_t classOf(std::uintptr_t object) {
         return read<std::uintptr_t>(object + 0x50).value_or(0);
@@ -418,7 +445,7 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
             if (category != "decal" && category != "wheels" && category != "boost" &&
                 category != "antenna" && category != "topper" && category != "engine" &&
                 category != "trail" && category != "goal" && category != "finish" &&
-                category != "accent" && category != "anthem" && !loot) continue;
+                category != "accent" && category != "anthem" && category != "body" && !loot) continue;
             int id = 0;
             const auto flag = line.find('\t', separator + 1);
             const auto idEnd = flag == std::string::npos ? line.size() : flag;
@@ -664,6 +691,7 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         for (int i = 0; i < list->count; ++i) {
             const auto movie = read<std::uintptr_t>(list->data + i * sizeof(std::uintptr_t)).value_or(0);
             if (objectName(objectProperty(movie, "MovieInfo")) != "UIShell") continue;
+            if (uiMovie) *uiMovie = movie;
             for (const auto* path : {L"_root.screenManager", L"screenManager", L"root.screenManager"}) {
                 const auto manager = gfxObject(movie, path, "GetVariableObject");
                 const auto screen = gfxActionScriptObject(manager, L"getTopScreen");
@@ -1182,24 +1210,36 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         return {};
     }
 
+    bool rootEntriesDirty_ = true;
+    unsigned rootEntriesRetries_ = 0;
+    std::string rootEntriesKey_;
     void syncNativeCareerEntries(const std::string& snapshot) {
+        const bool available = !snapshot.empty() && offline();
+        const bool offers = available && snapshot.find("\nshop-credits\t") != std::string::npos;
+        const bool pendingFriend = available && zenRequestRow(snapshot).has_value() && !isZenNoticeInNativePanel();
+        const auto key = available ? snapshot.substr(0,snapshot.find('\t')) +
+            (offers ? ":shop" : "") + (pendingFriend ? ":request" : "") : std::string{};
+        const bool changed = rootEntriesDirty_ || key != rootEntriesKey_;
+        if (!changed && !rootEntriesRetries_) return;
+        if (changed) rootEntriesRetries_ = available ? 3u : 0u;
+        rootEntriesDirty_ = false;
+        rootEntriesKey_ = key;
         friendControlsReady_ = false;
         bool shop = false, sw = false;
-        if (!snapshot.empty() && offline()) {
+        bool root = false;
+        if (available) {
             const auto stack = gameWrapper->GetMenuStack();
             if (stack && isCareerRoot(stack.GetTopMenu())) {
+                root = true;
                 std::string status = "public root layout unavailable";
                 if (const auto layout = rootControlLayout(stack.memory_address)) {
                     constexpr int spacing = 35, width = 240; // BranchingMenu geometry.
-                    const bool offers = snapshot.find("\nshop-credits\t") != std::string::npos;
                     const auto inset = gfxObject(layout->menu, L"m_initControlPosition");
                     const auto x = layout->x + gfxInt(inset, L"x").value_or(6);
                     shop = syncNativeMenuButton(layout->menu, L"OverhaulLiveCareerShop", L"ITEM SHOP",
                         x, layout->y - spacing, width, offers);
                     sw = syncNativeMenuButton(layout->menu, L"OverhaulLiveSwitchToHub", L"SWITCH TO HUB",
                         x, layout->y - spacing * (offers ? 2 : 1), width, true);
-                    const bool pendingFriend = zenRequestRow(snapshot).has_value() &&
-                        !isZenNoticeInNativePanel();
                     const int friendX = x + 340, friendY = layout->y - spacing;
                     const bool friendTitle = syncNativeMenuButton(layout->menu, L"OverhaulZenRequest",
                         L"ZEN - FRIEND REQUEST", friendX, friendY, 248, pendingFriend, false);
@@ -1219,9 +1259,11 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         }
         setNativeEntryState("rlc_native_shop_entry", shop, nativeShopEntry_);
         setNativeEntryState("rlc_native_switch_entry", sw, nativeSwitchEntry_);
+        if (rootEntriesRetries_) --rootEntriesRetries_;
+        if (!root || (sw && (!offers || shop))) rootEntriesRetries_ = 0;
     }
 
-    struct ZenRequestRow { std::size_t index; int revision; };
+    struct ZenRequestRow { std::size_t index; int revision; std::string date; bool notified; };
     static std::optional<ZenRequestRow> zenRequestRow(const std::string& snapshot) {
         std::istringstream input(snapshot);
         std::string row;
@@ -1230,11 +1272,13 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         for (std::size_t index = 0; std::getline(input, row); ++index) {
             if (!row.starts_with(prefix)) continue;
             std::istringstream columns(row.substr(prefix.size()));
-            std::string display, id, revision;
+            std::string display, id, revision, date, notified;
             std::getline(columns, display, '\t');
             std::getline(columns, id, '\t');
             std::getline(columns, revision);
-            if (id == "zen") return ZenRequestRow{index, shopNumber(revision)};
+            std::getline(columns, date, '\t');
+            std::getline(columns, notified, '\t');
+            if (id == "zen") return ZenRequestRow{index, shopNumber(revision),date,notified=="1"};
         }
         return {};
     }
@@ -1291,37 +1335,38 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         return nativeSocialSingleton(stack ? stack.memory_address : 0, "NotificationManager",
             "GFxData_NotificationManager_TA", path, create);
     }
-    static Array zenDisplayName() {
-        static constexpr wchar_t name[] = L"Zen";
-        return {reinterpret_cast<std::uintptr_t>(name), 4, 4};
-    }
-    std::uintptr_t ensureZenPersona(std::uintptr_t anchor) {
-        const auto factory = nativeSocialSingleton(anchor, "PersonaFactory", "GFxData_Personas_TA",
+    std::uintptr_t ensureCareerPersona(std::uintptr_t anchor, std::uint64_t uid, const std::wstring& display,
+        std::uintptr_t* boundRow = nullptr, std::uintptr_t factory = 0) {
+        if (!factory) factory = nativeSocialSingleton(anchor, "PersonaFactory", "GFxData_Personas_TA",
             L"TAGame.GFxData_Personas_TA", true);
         auto personas = objectProperty(factory, "PersonasData");
         if (!personas) personas = objectProperty(anchor, "PersonasData");
         if (!isKind(personas, "Personas_TA")) return 0;
         struct FindPersona { CareerPersonaId id; Array name; std::uint64_t origin; std::uintptr_t result; };
-        FindPersona query{{}, zenDisplayName(), 0, 0};
+        const auto length = static_cast<int>(display.size()) + 1;
+        const Array displayName{reinterpret_cast<std::uintptr_t>(display.c_str()), length, length};
+        FindPersona query{{uid,{}}, displayName, 0, 0};
         if (!callOn(personas, "GetOrCreate", query, sizeof(query)) || !isKind(query.result, "Persona_TA")) return 0;
         const auto cls = classOf(query.result);
-        const auto id = property(cls, "PlayerID", sizeof(CareerPersonaId));
-        if (!id || read<std::uint64_t>(query.result + *id) != zenPersonaUid) return 0;
-        const auto name = property(cls, "PlayerName", sizeof(Array));
-        if (name && getText(query.result + *name, 32) != L"Zen") {
+        const auto id = inheritedProperty<CareerPersonaId>(cls, "PlayerID");
+        if (!id || read<std::uint64_t>(query.result + *id) != uid) return 0;
+        const auto name = inheritedProperty<Array>(cls, "PlayerName");
+        if (name && getText(query.result + *name, 64) != display) {
             struct NameParams { Array original, sanitized; };
-            NameParams args{zenDisplayName(), zenDisplayName()};
-            if (!callOn(query.result, "SetPlayerNameSanitized", args, sizeof(args)) ||
-                getText(query.result + *name, 32) != L"Zen")
-                logSocialStage(zenFriendsStatus_, "Zen name blocked: local persona name did not synchronize");
+            NameParams args{displayName, displayName};
+            if (!callOn(query.result, "SetPlayerNameSanitized", args, sizeof(args))) return 0;
         }
         struct PersonaRow { std::uintptr_t persona, result; };
         PersonaRow row{query.result, 0};
         if (!callOn(factory, "GetOrCreatePersonaData", row, sizeof(row)) || !isKind(row.result, "GFxData_Persona_TA")) return 0;
+        if (boundRow) *boundRow = row.result;
         return query.result;
     }
-    std::uintptr_t loadZenPortraitTexture(std::uintptr_t anchor) {
-        const auto path = folder_ / "photos" / "zen.png";
+    std::uintptr_t ensureZenPersona(std::uintptr_t anchor) {
+        return ensureCareerPersona(anchor, zenPersonaUid, L"Zen");
+    }
+    std::uintptr_t loadPortraitTexture(std::uintptr_t anchor,const std::string& key) {
+        const auto path = folder_ / "photos" / (key + ".png");
         std::error_code error;
         const auto size = std::filesystem::file_size(path, error);
         if (error || size < 24 || size > 1024 * 1024) return 0;
@@ -1376,7 +1421,7 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
             return logSocialStage(zenPortraitStatus_, "Zen portrait blocked: local avatar component unavailable");
         auto texture = objectProperty(player.result, "ToPlayer");
         if (!isKind(texture, "Texture2DDynamic")) {
-            texture = loadZenPortraitTexture(store);
+            texture = loadPortraitTexture(store,"zen");
             if (!texture || !callOn(player.result, "HandleUpdateTexture", texture, sizeof(texture)))
                 return logSocialStage(zenPortraitStatus_, "Zen portrait blocked: local match PNG did not load");
         }
@@ -1395,9 +1440,263 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         callOn(vanity, "OnPlayerAvatarsUpdated", ids, sizeof(ids));
         logSocialStage(zenPortraitStatus_, "Zen portrait bound to the native Avatars table");
     }
-    bool isZenNoticeInNativePanel() {
-        if (!zenNotification_) return false;
-        const auto panel = nativeNotificationPanel();
+    std::uintptr_t careerAvatarStore_ = 0;
+    // A zero row records a portrait already bound by Rocket League.
+    std::map<std::uint64_t,std::uintptr_t> careerAvatarRows_;
+    std::string careerAvatarSnapshot_;
+    void clearCareerPortraits() {
+        for (auto& [uid,row] : careerAvatarRows_) {
+            if (isKind(row,"GFxData_PlayerAvatar_TA") &&
+                objectProperty(objectProperty(row,"Shell"),"DataStore") == careerAvatarStore_)
+                callOn(careerAvatarStore_,"RemoveObject",row,sizeof(row));
+        }
+        careerAvatarRows_.clear();
+        careerAvatarStore_ = 0;
+        careerAvatarSnapshot_.clear();
+    }
+    // Session-local identity only. Never write the platform profile or save data.
+    // Announcements and rebuilt scoreboards read the match PRI, not the menu persona.
+    // Only accept a live local car whose PRI also belongs to this offline server.
+    void applyMatchAlias(std::uintptr_t game,const std::wstring& target){
+        if(!game || target.empty() || gameWrapper->IsInOnlineGame() || gameWrapper->IsInReplay())return;
+        auto server=gameWrapper->GetGameEventAsServer();
+        if(!server || server.memory_address!=game || server.GetbMatchEnded())return;
+        auto car=gameWrapper->GetLocalCar();
+        if(!car)return;
+        auto local=car.GetPRI();
+        if(!local)return;
+        auto roster=server.GetPRIs();
+        for(int i=0;i<roster.Count();++i){
+            auto player=roster.Get(i);
+            if(!player || player.memory_address!=local.memory_address)continue;
+            if(!isKind(player.memory_address,"PRI_TA") || player.GetbBot() || player.IsSpectator() ||
+                player.GetCar().memory_address!=car.memory_address)return;
+            const auto offset=inheritedProperty<Array>(classOf(player.memory_address),"PlayerName");
+            if(!offset)return;
+            const auto current=getText(player.memory_address+*offset,96);
+            if(current.empty() || current==target)return;
+            player.eventSetPlayerName(toUtf8(target));
+            const bool applied=getText(player.memory_address+*offset,96)==target;
+            cvarManager->log(applied ? "Overhaul PAAP: local match alias applied" :
+                "Overhaul PAAP: match alias not confirmed");
+            return;
+        }
+    }
+    std::wstring proLabel_, originalLabel_;
+    std::uintptr_t proAvatar_=0, proTexture_=0, priorTexture_=0;
+    std::string proPhoto_, appliedProRow_;
+    std::uintptr_t appliedProMenu_=0, appliedProShell_=0, appliedProGame_=0;
+    ULONGLONG proRetryAt_=0;
+    unsigned proRetries_=0;
+    bool proReplay_=false,proEnded_=false;
+    std::uintptr_t proCar_=0;
+    void syncProIdentity(const std::string& snapshot){
+        std::string name,key;
+        const auto start=snapshot.find("\ncareer-pro\t");
+        if(start==std::string::npos && proLabel_.empty() && appliedProRow_.empty())return;
+        const bool blocked=gameWrapper->IsInOnlineGame() || gameWrapper->IsInReplay();
+        const auto line=start==std::string::npos || blocked ? std::string{} :
+            snapshot.substr(start+12,snapshot.find('\n',start+1)-(start+12));
+        std::uintptr_t game=0,carId=0;
+        bool ended=false;
+        if(!blocked){
+            auto server=gameWrapper->GetGameEventAsServer();
+            if(server){
+                game=server.memory_address;
+                ended=server.GetbMatchEnded();
+                if(!ended)carId=gameWrapper->GetLocalCar().memory_address;
+            }
+        }
+        const auto now=GetTickCount64();
+        if(line!=appliedProRow_ || mainMenu_!=appliedProMenu_ || menuShell_!=appliedProShell_ ||
+            game!=appliedProGame_ || blocked!=proReplay_ || carId!=proCar_ || ended!=proEnded_){
+            proCar_=carId;
+            proEnded_=ended;
+            appliedProRow_=line;
+            appliedProMenu_=mainMenu_;
+            appliedProShell_=menuShell_;
+            appliedProGame_=game;
+            proReplay_=blocked;
+            proRetries_=2;
+        }else{
+            if(!proRetries_ || now<proRetryAt_)return;
+            --proRetries_;
+        }
+        // Two bounded retries for a late HUD or avatar. Never scan an idle menu.
+        proRetryAt_=now+(proRetries_==2 ? 1200 : 3600);
+        if(!line.empty()){
+            std::istringstream fields(line);
+            std::string id;
+            std::getline(fields,name,'\t');
+            std::getline(fields,id,'\t');
+            std::getline(fields,key);
+        }
+        auto label=fromUtf8(name);
+        if(label.size()>64)label.clear();
+        if(label.empty() && proLabel_.empty())return;
+        // The match HUD can own a different shell from the main menu.
+        const auto stack=gameWrapper->GetMenuStack();
+        auto shell=game && stack ? objectProperty(stack.memory_address,"Shell") : 0;
+        if(!shell)shell=objectProperty(mainMenu_,"Shell");
+        if(!shell && stack)shell=objectProperty(stack.memory_address,"Shell");
+        const auto store=objectProperty(shell,"DataStore");
+        const auto player=objectProperty(shell,"Player");
+        if(proLabel_.empty())originalLabel_=fromUtf8(gameWrapper->GetPlayerName().ToString());
+        if(originalLabel_.empty())return;
+        const auto target=label.empty()?originalLabel_:label;
+        if(carId)applyMatchAlias(game,target);
+        if(store && !gameWrapper->IsInOnlineGame()){
+            const auto column=findName("PlayerName");
+            for(auto tableName:{"LocalPlayer","PersonaInfo","PlayerInfo"}){
+                const auto table=findName(tableName);
+                CountParams rows{table,-1};
+                if(table.index<0 || !callOn(store,"GetRowCount",rows,sizeof(rows)) || rows.value>128)continue;
+                for(int i=0;i<rows.value;i++){
+                    const auto current=socialText(store,table,i,column);
+                    if(current.empty() || current==target)continue;
+                    if(same(table,findName("PlayerInfo"))){
+                        auto flag=socialValue(store,table,i,findName("bLocalPlayer"));
+                        if(!flag || !flag->boolean)continue;
+                    }else if(current!=originalLabel_ && current!=proLabel_)continue;
+                    bool changed=false;
+                    if(setSocialText(store,table,i,column,target,changed) && changed && same(table,findName("PlayerInfo")))
+                        cvarManager->log(ended ? "Overhaul PAAP: final scoreboard updated" :
+                            "Overhaul PAAP: local scoreboard updated");
+                }
+            }
+        }
+        proLabel_=label;
+        if(label.empty() || proPhoto_!=key){
+            if(isKind(proAvatar_,"PlayerAvatar_TA") && objectProperty(proAvatar_,"ToPlayer")==proTexture_ &&
+                (!priorTexture_ || isKind(priorTexture_,"Texture2D")))
+                callOn(proAvatar_,"HandleUpdateTexture",priorTexture_,sizeof(priorTexture_));
+            proAvatar_=proTexture_=priorTexture_=0;
+            proPhoto_.clear();
+        }
+        if(label.empty()){originalLabel_.clear();return;}
+        if(!store || key.empty() || key.size()>64 || key.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789")!=std::string::npos)return;
+        if(proAvatar_ && isKind(proAvatar_,"PlayerAvatar_TA") && objectProperty(proAvatar_,"ToPlayer")==proTexture_)return;
+        const auto vanity=nativeSocialSingleton(mainMenu_?mainMenu_:player,"PlayerVanity","GFxData_PlayerVanity_TA",
+            L"TAGame.GFxData_PlayerVanity_TA",false);
+        const auto manager=objectProperty(vanity,"VanityMgr");
+        if(!isKind(manager,"VanitySetManager_TA"))return;
+        std::uintptr_t pri=0;
+        if(gameWrapper->GetGameEventAsServer()){
+            auto car=gameWrapper->GetLocalCar();
+            if(car){
+                auto local=car.GetPRI();
+                if(local && isKind(local.memory_address,"PRI_TA"))pri=local.memory_address;
+            }
+        }
+        for(auto source:{player,objectProperty(player,"Persona"),pri}){
+            if(!source)continue;
+            const auto field=inheritedProperty<CareerPersonaId>(classOf(source),source==pri?"UniqueId":"PlayerID");
+            if(!field)continue;
+            auto id=read<CareerPersonaId>(source+*field);
+            if(!id || (!id->uid && !std::any_of(std::begin(id->rest),std::end(id->rest),[](auto c){return c!=0;})))continue;
+            struct Avatar { CareerPersonaId id; std::uintptr_t result; };
+            Avatar avatar{*id,0};
+            if(!callOn(manager,"GetAvatar",avatar,sizeof(avatar)) || !isKind(avatar.result,"PlayerAvatar_TA"))continue;
+            auto texture=loadPortraitTexture(store,key);
+            auto original=objectProperty(avatar.result,"ToPlayer");
+            if(texture && callOn(avatar.result,"HandleUpdateTexture",texture,sizeof(texture))){
+                proAvatar_=avatar.result;proTexture_=texture;priorTexture_=original;proPhoto_=key;
+                cvarManager->log("Overhaul PAAP: applied career portrait "+key);
+                break;
+            }
+        }
+    }
+    void syncCareerPortraits(const std::string& snapshot,std::uintptr_t anchor = 0) {
+        if (snapshot.empty() || !offline()) {
+            if (careerAvatarStore_) clearCareerPortraits();
+            return;
+        }
+        if (!anchor && snapshot == careerAvatarSnapshot_) return;
+        careerAvatarSnapshot_ = snapshot;
+        std::map<std::uint64_t,std::string> desired;
+        std::istringstream input(snapshot);
+        std::string line;
+        while (std::getline(input,line)) {
+            if (!line.starts_with("career-avatar\t")) continue;
+            std::istringstream columns(line);
+            std::string kind,label,code,key;
+            if (!std::getline(columns,kind,'\t') || !std::getline(columns,label,'\t') ||
+                !std::getline(columns,code,'\t') || !std::getline(columns,key)) continue;
+            unsigned number{};
+            const auto end = code.data() + code.size();
+            const auto parsed = std::from_chars(code.data(),end,number);
+            if (parsed.ec != std::errc{} || parsed.ptr != end || !number || number >= 2000000000 ||
+                key.empty() || key.size() > 64 || !std::all_of(key.begin(),key.end(),[](char c) {
+                    return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+                })) continue;
+            const auto uid = careerPersonaBase + number;
+            if (friendPersonaIds_.contains(uid)) desired.emplace(uid,std::move(key));
+        }
+        if (desired.empty()) {
+            if (careerAvatarStore_) clearCareerPortraits();
+            return;
+        }
+        if (!anchor) anchor = zenProjectedFriends_ ? zenProjectedFriends_ : mainMenu_;
+        const auto store = objectProperty(objectProperty(anchor,"Shell"),"DataStore");
+        if (!isKind(store,"GFxDataStore_X")) return;
+        if (store != careerAvatarStore_) {
+            clearCareerPortraits();
+            careerAvatarStore_ = store;
+            careerAvatarSnapshot_ = snapshot;
+        }
+        for (auto it = careerAvatarRows_.begin(); it != careerAvatarRows_.end();) {
+            if (desired.contains(it->first)) { ++it; continue; }
+            auto row = it->second;
+            if (isKind(row,"GFxData_PlayerAvatar_TA") &&
+                objectProperty(objectProperty(row,"Shell"),"DataStore") == store)
+                callOn(store,"RemoveObject",row,sizeof(row));
+            it = careerAvatarRows_.erase(it);
+        }
+        const auto vanity = nativeSocialSingleton(anchor,"PlayerVanity","GFxData_PlayerVanity_TA",
+            L"TAGame.GFxData_PlayerVanity_TA",false);
+        const auto manager = objectProperty(vanity,"VanityMgr");
+        if (!isKind(manager,"VanitySetManager_TA")) return;
+        const auto type = nativeSocialClass(store,L"TAGame.GFxData_PlayerAvatar_TA","GFxData_PlayerAvatar_TA");
+        if (!type) return;
+        std::vector<CareerPersonaId> updated;
+        for (const auto& [uid,key] : desired) {
+            if (careerAvatarRows_.contains(uid)) continue;
+            struct PlayerAvatar { CareerPersonaId id; std::uintptr_t result; };
+            PlayerAvatar avatar{{uid,{}},0};
+            if (!callOn(manager,"GetAvatar",avatar,sizeof(avatar)) || !isKind(avatar.result,"PlayerAvatar_TA")) continue;
+            const auto offset = inheritedProperty<CareerPersonaId>(classOf(avatar.result),"PlayerID");
+            const auto identity = offset ? read<CareerPersonaId>(avatar.result + *offset) : std::nullopt;
+            if (!identity || identity->uid != uid ||
+                !std::all_of(std::begin(identity->rest),std::end(identity->rest),[](auto byte) { return byte == 0; })) continue;
+            auto texture = loadPortraitTexture(store,key);
+            if (!texture || !callOn(avatar.result,"HandleUpdateTexture",texture,sizeof(texture))) continue;
+            struct AvatarIndex { CareerPersonaId id; int index; int padding; };
+            AvatarIndex nativeRow{avatar.id,-1,0};
+            if ((callOn(vanity,"GetPlayerAvatarIndex",nativeRow,offsetof(AvatarIndex,padding)) ||
+                callOn(vanity,"GetPlayerAvatarIndex",nativeRow,sizeof(nativeRow))) && nativeRow.index >= 0) {
+                careerAvatarRows_[uid] = 0;
+                updated.push_back(avatar.id);
+                continue;
+            }
+            struct Row { std::uintptr_t type; int row, placed; std::uintptr_t result; };
+            Row row{type,-1,0,0};
+            if (!callOn(store,"CreateObject",row,sizeof(row)) || classOf(row.result) != type) continue;
+            if (!callOn(row.result,"SetAvatar",avatar.result,sizeof(avatar.result))) {
+                callOn(store,"RemoveObject",row.result,sizeof(row.result));
+                continue;
+            }
+            careerAvatarRows_[uid] = row.result;
+            updated.push_back(avatar.id);
+        }
+        if (!updated.empty()) {
+            const int count = static_cast<int>(updated.size());
+            Array ids{reinterpret_cast<std::uintptr_t>(updated.data()),count,count};
+            callOn(vanity,"OnPlayerAvatarsUpdated",ids,sizeof(ids));
+            cvarManager->log("Overhaul social: applied " + std::to_string(count) + " career friend portraits");
+        }
+    }
+    bool isNoticeInNativePanel(std::uintptr_t panel, std::uintptr_t notice) {
+        if (!notice) return false;
         const auto cls = classOf(panel);
         const auto offset = property(cls, "Notifications", sizeof(Array));
         const auto inner = read<std::uintptr_t>(field(cls, "Notifications") + 0xC8).value_or(0);
@@ -1409,24 +1708,161 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         const auto rows = read<Array>(panel + *offset);
         if (!rows || rows->count < 1 || rows->count > 1024 || rows->capacity < rows->count) return false;
         for (int i = 0; i < rows->count; ++i) {
-            if (read<std::uintptr_t>(rows->data + i * stride + *item) == zenNotification_) return true;
+            if (read<std::uintptr_t>(rows->data + i * stride + *item) == notice) return true;
         }
         return false;
     }
-    void clearZenNotice() {
-        const auto notice = std::exchange(zenNotification_, 0);
-        if (!notice || !isKind(zenNotificationManager_, "NotificationManager_TA")) return;
-        const auto offset = property(classOf(zenNotificationManager_), "Notifications", sizeof(Array));
+    bool isZenNoticeInNativePanel() {
+        return isNoticeInNativePanel(nativeNotificationPanel(),zenNotification_);
+    }
+    void removeNativeNotice(std::uintptr_t manager, std::uintptr_t notice) {
+        if (!notice || !isKind(manager, "NotificationManager_TA")) return;
+        const auto offset = property(classOf(manager), "Notifications", sizeof(Array));
         if (!offset) return;
-        const auto notices = readArray<std::uintptr_t>(zenNotificationManager_ + *offset);
+        const auto notices = readArray<std::uintptr_t>(manager + *offset);
         if (std::find(notices.begin(), notices.end(), notice) == notices.end()) return;
         int unused = 0;
         callOn(notice, "RemoveNotification", unused, 0);
     }
+    void clearZenNotice() {
+        removeNativeNotice(zenNotificationManager_,std::exchange(zenNotification_,0));
+    }
+    bool writeNoticeText(std::uintptr_t notice, const char* setter, const std::wstring& value) {
+        const int length = static_cast<int>(value.size() + 1);
+        struct Text { Array value; std::uintptr_t result; };
+        Text args{{reinterpret_cast<std::uintptr_t>(value.c_str()),length,length},0};
+        return callOn(notice,setter,args,sizeof(args));
+    }
+    std::uintptr_t socialNotificationManager(std::uintptr_t panel) {
+        const auto online = objectProperty(objectProperty(objectProperty(panel,"Shell"),"Player"),"OnlinePlayer");
+        std::uintptr_t manager{};
+        if (!callOn(panel,"GetNotificationManager",manager,sizeof(manager)) || !manager)
+            callOn(online,"GetNotificationManager",manager,sizeof(manager));
+        if (!manager) manager = objectProperty(online,"NotificationManager");
+        return isKind(manager,"NotificationManager_TA") ? manager : 0;
+    }
+    struct CareerRequestNotice {
+        std::size_t row;
+        std::wstring name;
+        std::uint64_t uid{};
+        std::uintptr_t object{}, manager{};
+        int id{};
+        ULONGLONG retryAfter{}, acknowledgeAfter{};
+        bool toasted{}, notified{};
+    };
+    std::map<std::string,CareerRequestNotice> careerRequestNotices_;
+    bool acknowledgeFriendNotice(const std::string& owner,std::size_t row,const std::string& key) {
+        const auto target=folder_ / "overhaul-friend-seen.tsv";
+        std::error_code error;
+        if (std::filesystem::exists(target,error) || error) return false;
+        const auto temp=folder_ / "overhaul-friend-seen.tmp";
+        {
+            std::ofstream file(temp,std::ios::trunc);
+            file << owner << '\t' << row << '\t' << key << '\n';
+            if (!file) return false;
+        }
+        return MoveFileExW(temp.c_str(),target.c_str(),0) != FALSE;
+    }
+
+    void syncCareerFriendRequests(const std::string& snapshot) {
+        std::map<std::string,CareerRequestNotice> wanted;
+        if (!snapshot.empty() && offline()) {
+            std::istringstream input(snapshot);
+            std::string line;
+            std::getline(input,line);
+            const auto owner = line.substr(0,line.find('\t'));
+            for (std::size_t index = 0; std::getline(input,line); ++index) {
+                if (!line.starts_with("friend-request\t")) continue;
+                std::istringstream fields(line.substr(15));
+                std::string label, id, revision, date, notified;
+                std::getline(fields,label,'\t');
+                std::getline(fields,id,'\t');
+                std::getline(fields,revision,'\t');
+                std::getline(fields,date,'\t');
+                std::getline(fields,notified);
+                auto name = fromUtf8(label);
+                int numericId{};
+                const auto parsed = std::from_chars(id.data(),id.data()+id.size(),numericId);
+                if (parsed.ec != std::errc{} || parsed.ptr != id.data()+id.size() ||
+                    numericId <= -1000000000 || numericId >= 1000000000 || name.empty() || name.size() > 64) continue;
+                wanted.emplace(owner + ':' + id + ':' + date + ':' + revision,
+                    CareerRequestNotice{index,std::move(name),careerPersonaBase + unsigned(numericId + 1000000000),
+                        0,0,0,0,0,false,notified=="1"});
+            }
+        }
+        for (auto it = careerRequestNotices_.begin(); it != careerRequestNotices_.end();) {
+            if (wanted.contains(it->first)) { ++it; continue; }
+            removeNativeNotice(it->second.manager,it->second.object);
+            it = careerRequestNotices_.erase(it);
+        }
+        if (wanted.empty()) return;
+        const auto panel = nativeNotificationPanel(true);
+        const auto manager = socialNotificationManager(panel);
+        if (!manager) return;
+        const auto type = nativeSocialClass(manager,L"TAGame.FriendRequestNotification_TA","FriendRequestNotification_TA");
+        if (!type) return;
+        const auto now = GetTickCount64();
+        for (const auto& [key, request] : wanted) {
+            auto& current = careerRequestNotices_.try_emplace(key,request).first->second;
+            current.row = request.row;
+            current.notified = request.notified;
+            if(current.notified || current.toasted && !current.object)continue;
+            if (current.toasted && !current.notified && now >= current.acknowledgeAfter) {
+                const auto ownerEnd = key.find(':');
+                if (ownerEnd != std::string::npos &&
+                    acknowledgeFriendNotice(key.substr(0,ownerEnd),current.row,key.substr(ownerEnd+1)))
+                    current.acknowledgeAfter = now + 8000;
+            }
+            if (current.toasted || now < current.retryAfter || isNoticeInNativePanel(panel,current.object)) continue;
+            current.retryAfter = now + 8000;
+            if (!ensureCareerPersona(panel,current.uid,request.name)) continue;
+            if (current.object) removeNativeNotice(current.manager,std::exchange(current.object,0));
+            struct Add { std::uintptr_t type; std::uint32_t suppress, padding; std::uintptr_t result; };
+            Add args{type,current.toasted || current.notified ? 1u : 0u,0,0};
+            if (!callOn(manager,"AddNotification",args,sizeof(args)) || classOf(args.result) != type) continue;
+            const auto id = inheritedProperty<int>(type,"NotificationID");
+            struct SetSave { std::uint32_t value{}, padding{}; std::uintptr_t result{}; } save;
+            struct Sender { CareerPersonaId id{}; std::uintptr_t result{}; } sender{{current.uid,{}}};
+            // These are simulated requests. The native object has no Epic callback or account ID.
+            if (!id || !callOn(args.result,"SetSave",save,sizeof(save)) ||
+                !callOn(args.result,"SetPlayerID",sender,sizeof(sender)) ||
+                !writeNoticeText(args.result,"SetTitle",request.name) ||
+                !writeNoticeText(args.result,"SetBody",request.name + L" sent you a friend request.")) {
+                removeNativeNotice(manager,args.result);
+                continue;
+            }
+            current.object = args.result;
+            current.manager = manager;
+            current.id = read<int>(args.result + *id).value_or(0);
+            current.toasted = true;
+            const auto split=key.find(':');
+            if(split!=std::string::npos && acknowledgeFriendNotice(key.substr(0,split),current.row,key.substr(split+1)))
+                current.acknowledgeAfter=now+8000;
+            cvarManager->log("Overhaul social: added native career friend request");
+        }
+    }
+    bool resolveCareerFriendNotice(std::uintptr_t caller, void* params, bool row, bool accept) {
+        if (careerRequestNotices_.empty() || !offline()) return false;
+        const auto panel = nativeNotificationPanel();
+        const auto snapshot = session();
+        const auto owner = snapshot.substr(0,snapshot.find('\t'));
+        if (owner.empty()) return false;
+        for (auto& [key, request] : careerRequestNotices_) {
+            if (!key.starts_with(owner + ':') || !request.object) continue;
+            const bool matches = row ? objectProperty(caller,"ProxyObject") == request.object :
+                caller == panel && params && read<int>(reinterpret_cast<std::uintptr_t>(params)) == request.id;
+            if (!matches || !isNoticeInNativePanel(panel,request.object)) continue;
+            if (sendRequest(owner,accept ? "accept-friend" : "decline-friend",request.row,key.substr(owner.size()+1)))
+                request.retryAfter = GetTickCount64() + 4000;
+            return true;
+        }
+        return false;
+    }
     void syncZenNotice(const std::string& snapshot) {
         const auto owner = snapshot.substr(0, snapshot.find('\t'));
+        if (!offline()) return clearZenNotice();
         const auto request = zenRequestRow(snapshot);
-        if (!offline() || !request) {
+        if (!request) {
             clearZenNotice();
             return;
         }
@@ -1439,6 +1875,12 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
             zenNoticeAttemptAfter_ = zenResponseUntil_ = 0;
             zenNoticeStatus_.clear();
         }
+        if (zenToastKey_ == key && !request->notified && now >= zenAcknowledgeAfter_) {
+            if (acknowledgeFriendNotice(owner,request->index,
+                    "zen:"+request->date+':'+std::to_string(request->revision)))
+                zenAcknowledgeAfter_ = now + 8000;
+        }
+        if(request->notified || zenToastKey_==key)return;
         if (isZenNoticeInNativePanel()) {
             if (const auto panel = nativeNotificationPanel()) {
                 if (!zenAvatarRow_) ensureZenPortrait(panel);
@@ -1468,7 +1910,7 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         const auto type = nativeSocialClass(manager, L"TAGame.FriendRequestNotification_TA", "FriendRequestNotification_TA");
         if (!type) return logSocialStage(zenNoticeStatus_, "Zen blocked: native friend request class unavailable");
         struct Add { std::uintptr_t type; std::uint32_t suppress, padding; std::uintptr_t result; };
-        Add add{type, zenToastKey_ == key ? 1u : 0u, 0, 0};
+        Add add{type, request->notified || zenToastKey_ == key ? 1u : 0u, 0, 0};
         if (!callOn(manager, "AddNotification", add, sizeof(add)) || classOf(add.result) != type)
             return logSocialStage(zenNoticeStatus_, "Zen blocked: AddNotification did not create an object");
         zenNotification_ = add.result;
@@ -1486,7 +1928,7 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         // Supply a local display identity with no platform, account or Epic delegates.
         struct Sender { CareerPersonaId id{}; std::uintptr_t result; };
         Sender sender{};
-        if (!id || !callOn(add.result, "SetSave", save, sizeof(save)) ||
+        if (!id || !ensureZenPersona(panel) || !callOn(add.result, "SetSave", save, sizeof(save)) ||
             !callOn(add.result, "SetPlayerID", sender, sizeof(sender)) ||
             !setText("SetTitle", L"Zen") || !setText("SetBody", L"Zen sent you a career friend request.")) {
             clearZenNotice();
@@ -1498,11 +1940,21 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
             return logSocialStage(zenNoticeStatus_, "Zen blocked: native eligibility excluded the local sender");
         }
         zenToastKey_ = key;
+        if(acknowledgeFriendNotice(owner,request->index,"zen:"+request->date+':'+std::to_string(request->revision)))
+            zenAcknowledgeAfter_=now+8000;
         logSocialStage(zenNoticeStatus_, "Zen submitted to the native notification manager");
     }
     struct NativeFriendsRows {
         std::uintptr_t propertyAddress, data;
         int count, stride, idOffset;
+    };
+    struct SocialRow {
+        std::uint64_t uid;
+        unsigned code;
+        std::wstring name;
+        bool friendRow;
+        bool member;
+        bool joinRequest;
     };
     std::optional<NativeFriendsRows> nativeFriendsRows(std::uintptr_t friends, const char* fieldName) {
         const auto cls = classOf(friends);
@@ -1518,87 +1970,1148 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         if (!rows || rows->count < 0 || rows->count > 2048 || rows->capacity < rows->count) return {};
         return NativeFriendsRows{friends + *offset, rows->data, rows->count, stride, *idOffset};
     }
-    static int zenFriendIndex(const NativeFriendsRows& rows) {
+    static int careerFriendIndex(const NativeFriendsRows& rows, std::uint64_t uid = zenPersonaUid) {
         for (int i = 0; i < rows.count; ++i) {
             const auto id = read<CareerPersonaId>(rows.data + i * rows.stride + rows.idOffset);
-            if (id && id->uid == zenPersonaUid &&
+            if (id && id->uid == uid &&
                 std::all_of(std::begin(id->rest), std::end(id->rest), [](auto byte) { return byte == 0; })) return i;
         }
         return -1;
     }
-    void refreshNativeFriends(std::uintptr_t friends) {
+    bool syncNativeSocialCount(std::uintptr_t friends, const char* fieldName, const char* tableName, bool& changed) {
         const auto store = objectProperty(objectProperty(friends, "Shell"), "DataStore");
-        const auto rows = nativeFriendsRows(friends, "PlatformFriends");
-        const auto table = findName("PersonasPlatformFriends");
-        if (!isKind(store, "GFxDataStore_X") || !rows || table.index < 0) return;
+        const auto rows = nativeFriendsRows(friends, fieldName);
+        const auto table = findName(tableName);
+        if (!isKind(store, "GFxDataStore_X") || !rows || table.index < 0) return false;
         // The AS3 view builds its groups using the DataStore count before asking
         // Unreal for the sorted IDs. A native array write alone can leave it stale.
         CountParams visible{table, 0};
-        if (callOn(store, "GetRowCount", visible, sizeof(visible)) && visible.value >= 0 &&
-            std::abs(visible.value - rows->count) == 1) {
+        if (!callOn(store, "GetRowCount", visible, sizeof(visible)) || visible.value < 0) return false;
+        if (visible.value != rows->count) {
             CountParams updated{table, rows->count};
-            callOn(store, "SetRowCount", updated, sizeof(updated));
+            if (!callOn(store, "SetRowCount", updated, sizeof(updated))) return false;
+            changed = true;
         }
+        return true;
+    }
+    void dirtyNativeSocialTable(std::uintptr_t friends, const char* tableName) {
+        const auto store = objectProperty(objectProperty(friends, "Shell"), "DataStore");
+        const auto table = findName(tableName);
+        if (!isKind(store, "GFxDataStore_X") || table.index < 0) return;
         struct Dirty { Name table; int row; Name column; };
         Dirty args{table, -1, Name{0, 0}};
         callOn(store, "SetDirty", args, sizeof(args));
     }
-    void syncZenFriendProjection(const std::string& snapshot, std::uintptr_t friends = 0) {
-        if (!offline() || snapshot.find("\ncareer-friend\tZen\tzen\n") == std::string::npos) {
-            clearZenFriendProjection();
-            return;
-        }
-        if (!friends) friends = findFromMenu(mainMenu_, "Personas", "GFxData_Friends_TA");
-        if (!friends) return;
-        if (zenProjectedFriends_ && zenProjectedFriends_ != friends) clearZenFriendProjection();
-        const auto platform = nativeFriendsRows(friends, "PlatformFriends");
+    void refreshNativeSocialTable(std::uintptr_t friends, const char* fieldName, const char* tableName) {
+        bool changed = false;
+        if (syncNativeSocialCount(friends,fieldName,tableName,changed))
+            dirtyNativeSocialTable(friends,tableName);
+    }
+    void refreshNativeFriends(std::uintptr_t friends) {
+        refreshNativeSocialTable(friends, "PlatformFriends", "PersonasPlatformFriends");
+    }
+    int personaIndex(std::uintptr_t personaRow) {
+        const auto offset = inheritedProperty<int>(classOf(personaRow),"RowIndex");
+        return offset ? read<int>(personaRow + *offset).value_or(-1) : -1;
+    }
+    std::optional<ScaleformValue> socialValue(std::uintptr_t store,Name table,int row,Name column) {
+        if (!isKind(store,"GFxDataStore_X") || table.index < 0 || column.index < 0 || row < 0) return {};
+        struct ValueParams { Name table; int row; Name column; int padding; ScaleformValue value; };
+        ValueParams args{table,row,column,0,{}};
+        if (!callOn(store,"GetValue",args,sizeof(args))) return {};
+        return args.value;
+    }
+    std::wstring socialText(std::uintptr_t store,Name table,int row,Name column) {
+        const auto value = socialValue(store,table,row,column);
+        return value && value->type == 4 ?
+            getText(reinterpret_cast<std::uintptr_t>(&value->stringValue),96) : std::wstring{};
+    }
+    std::wstring personaWireId(std::uintptr_t store,std::uintptr_t personaRow) {
+        return socialText(store,findName("PersonaInfo"),personaIndex(personaRow),findName("PlayerID"));
+    }
+    bool setSocialText(std::uintptr_t store,Name table,int row,Name column,const std::wstring& text,bool& changed) {
+        if (table.index < 0 || column.index < 0 || row < 0 || text.empty()) return false;
+        if (socialText(store,table,row,column) == text) return true;
+        const int length = static_cast<int>(text.size()) + 1;
+        StringParams value{table,row,column,0,{reinterpret_cast<std::uintptr_t>(text.c_str()),length,length}};
+        if (!callOn(store,"SetStringValue",value,sizeof(value))) return false;
+        changed = true;
+        return true;
+    }
+    bool publishSocialPersona(std::uintptr_t friends,std::uintptr_t personaRow,const SocialRow& player,bool& changed) {
+        const auto uid = player.uid;
+        const bool friendRow = player.friendRow;
+        const auto store = objectProperty(objectProperty(friends,"Shell"),"DataStore");
+        const auto rows = nativeFriendsRows(friends,friendRow ? "PlatformFriends" : "Recent");
+        const auto recent = findName(friendRow ? "PersonasPlatformFriends" : "PersonasRecent"), column = findName("PersonaId");
+        if (!isKind(store,"GFxDataStore_X") || !rows || recent.index < 0 || column.index < 0) return false;
+        const int index = careerFriendIndex(*rows,uid);
+        if (index < 0) return false;
+        auto& ids = friendRow ? friendPersonaIds_ : recentPersonaIds_;
+        const auto id = personaWireId(store,personaRow);
+        if (id.empty()) return false;
+        if (std::any_of(ids.begin(),ids.end(),[&](const auto& entry) {
+            return entry.first != uid && entry.second == id;
+        })) return false;
+        // The native renderer reads PlayerName from PersonaInfo for this ID.
+        // Updating the membership row alone leaves the name on the old binding.
+        if (friendRow) setSocialText(store,findName("PersonaInfo"),personaIndex(personaRow),
+            findName("PlayerName"),player.name,changed);
+        if (!setSocialText(store,recent,index,column,id,changed)) return false;
+        ids[uid] = id;
+        return true;
+    }
+    bool appendSocialRow(std::uintptr_t friends, std::uintptr_t persona, const char* fieldName) {
+        const auto target = nativeFriendsRows(friends, fieldName);
         const auto scratch = nativeFriendsRows(friends, "Friends");
-        if (!platform || !scratch || platform->stride != scratch->stride || platform->idOffset != scratch->idOffset)
-            return logSocialStage(zenFriendsStatus_, "Zen Friends List blocked: native collection layout differs");
-        if (zenFriendIndex(*platform) >= 0) return;
-        auto persona = ensureZenPersona(friends);
-        if (!persona) return logSocialStage(zenFriendsStatus_, "Zen Friends List blocked: named persona row unavailable");
-        ensureZenPortrait(friends);
-        // Use the engine's AddFriendData allocator for the Scaleform platform list.
-        // Restore the aggregate Friends list immediately. It is used by avatar permissions.
+        if (!target || !scratch || target->stride != scratch->stride || target->idOffset != scratch->idOffset) return false;
         const auto previous = read<Array>(scratch->propertyAddress);
-        const auto target = read<Array>(platform->propertyAddress);
-        if (!previous || !target) return;
+        const auto destination = read<Array>(target->propertyAddress);
+        if (!previous || !destination) return false;
         const auto writeArray = [](std::uintptr_t address, const Array& value) {
             return WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(address), &value, sizeof(value), nullptr) != FALSE;
         };
-        if (!writeArray(scratch->propertyAddress, *target)) return;
+        if (!writeArray(scratch->propertyAddress, *destination)) return false;
         const bool added = callOn(friends, "AddFriendData", persona, sizeof(persona));
         const auto updated = read<Array>(scratch->propertyAddress);
-        if (!writeArray(scratch->propertyAddress, *previous) || !added || !updated ||
-            !writeArray(platform->propertyAddress, *updated)) return;
-        const auto actual = nativeFriendsRows(friends, "PlatformFriends");
-        if (!actual || zenFriendIndex(*actual) < 0)
-            return logSocialStage(zenFriendsStatus_, "Zen Friends List blocked: platform row was not retained");
-        zenProjectedFriends_ = friends;
-        refreshNativeFriends(friends);
-        logSocialStage(zenFriendsStatus_, "Zen is present in the native platform friends view");
+        return writeArray(scratch->propertyAddress, *previous) && added && updated && writeArray(target->propertyAddress, *updated);
     }
-    void clearZenFriendProjection() {
-        const auto friends = std::exchange(zenProjectedFriends_, 0);
-        if (!friends) return;
-        const auto rows = nativeFriendsRows(friends, "PlatformFriends");
-        if (!rows) return;
-        const int index = zenFriendIndex(*rows);
-        if (index < 0) return;
+    bool removeSocialRow(std::uintptr_t friends, std::uint64_t uid, const char* fieldName) {
+        const auto rows = nativeFriendsRows(friends, fieldName);
+        if (!rows) return false;
+        const int index = careerFriendIndex(*rows, uid);
+        if (index < 0) return false;
         const auto entry = rows->data + index * rows->stride;
         const int count = rows->count - 1;
         std::memmove(reinterpret_cast<void*>(entry), reinterpret_cast<const void*>(entry + rows->stride),
             (count - index) * rows->stride);
-        WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(rows->propertyAddress + offsetof(Array, count)),
-            &count, sizeof(count), nullptr);
-        refreshNativeFriends(friends);
+        return WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(rows->propertyAddress + offsetof(Array, count)),
+            &count, sizeof(count), nullptr) != FALSE;
     }
+    bool markFriendOnline(std::uintptr_t persona, std::uintptr_t personaRow, std::uintptr_t friends) {
+        std::uint32_t group[]{2,0};
+        callOn(friends,"GetInGamePresenceId",group[0],sizeof(group[0]));
+        const auto store = objectProperty(objectProperty(friends,"Shell"),"DataStore");
+        const auto table = findName("PersonaInfo");
+        const auto index = personaIndex(personaRow);
+        const auto origin = socialValue(store,table,index,findName("bPlatformFriend"));
+        const auto state = socialValue(store,table,index,findName("OnlinePresenceState"));
+        const auto presence = socialValue(store,table,index,findName("PresenceId"));
+        const bool current=origin && origin->type == 5 && origin->boolean &&
+            state && state->type == 3 && state->integer == 1 &&
+            presence && presence->type == 3 && presence->integer == static_cast<int>(group[0]);
+        std::uint8_t status[]{1,0};
+        callOn(persona, "SetOnlinePresenceState", status, sizeof(status));
+        callOn(persona,"SetPresenceId",group,sizeof(group));
+        if(current)return false;
+        // The AS3 list groups the bound row by both source and presence.
+        setMenuValue(personaRow,"bPlatformFriend",1,true);
+        setMenuValue(personaRow,"OnlinePresenceState",1);
+        setMenuValue(personaRow,"PresenceId",static_cast<int>(group[0]));
+        return true;
+    }
+    std::uintptr_t nativeFriendsView() {
+        const auto stack = gameWrapper->GetMenuStack();
+        const auto anchor = stack ? stack.memory_address : mainMenu_;
+        std::uintptr_t movie{};
+        const auto screen = topScaleformScreen(anchor,&movie);
+        auto stage = gfxObject(screen,L"stage");
+        if (!stage) stage = gfxObject(movie,L"_root.stage","GetVariableObject");
+        auto focus = gfxObject(stage,L"focus");
+        for (int depth = 0; focus && depth < 16; ++depth, focus = gfxObject(focus,L"parent")) {
+            if (gfxObject(focus,L"recentListMenu") || gfxObject(focus,L"friendsListMenu")) return focus;
+            if (const auto view = gfxObject(focus,L"friendsView")) return view;
+        }
+        for (const auto* path : {L"_root.friendsView",L"root.friendsView",L"friendsView"}) {
+            if (const auto view = gfxObject(movie,path,"GetVariableObject")) return view;
+        }
+        for (const auto* path : {L"_root",L"root"}) {
+            const auto root = gfxObject(movie,path,"GetVariableObject");
+            if (const auto view = gfxObject(root,L"friendsView")) return view;
+        }
+        for (const auto* path : {L"tagame.core.TAGameShellInstance",L"tagame.core::TAGameShellInstance",
+            L"projectx.core.UIShellInstance",L"projectx.core::UIShellInstance"}) {
+            const auto cls = gfxObject(movie,path,"GetVariableObject");
+            if (const auto view = gfxObject(gfxActionScriptObject(cls,L"get"),L"friendsView")) return view;
+        }
+        return 0;
+    }
+    std::wstring gfxString(std::uintptr_t object,const wchar_t* member) {
+        const int length = static_cast<int>(std::wcslen(member)+1);
+        struct GetText { Array member, result; };
+        GetText selected{{reinterpret_cast<std::uintptr_t>(member),length,length},{}};
+        return callOn(object,"GetString",selected,sizeof(selected)) ?
+            getText(reinterpret_cast<std::uintptr_t>(&selected.result),128) : std::wstring{};
+    }
+    std::wstring selectedSocialPersona(std::uintptr_t list) {
+        auto id = gfxString(list,L"m_currentPersonaId");
+        if (id.empty()) id = gfxString(gfxObject(list,L"list"),L"selectedItem");
+        return id;
+    }
+    std::uintptr_t socialOptionRenderer(std::uintptr_t options, int index) {
+        if (index < 0) return 0;
+        const auto renderers = gfxObject(options,L"_renderers");
+        struct Element { int index, padding; std::uintptr_t cls, result; };
+        Element item{index,0,0,0};
+        if (callOn(renderers,"GetElementObject",item,sizeof(item)) && item.result) return item.result;
+        return gfxObject(renderers,std::to_wstring(index).c_str());
+    }
+    int socialOptionIndex(std::uintptr_t provider, int count, bool friendTab) {
+        int add = -1;
+        for (int i = 0; provider && i < std::min(count,12); ++i) {
+            struct ElementText { int index, padding; Array result; };
+            ElementText item{i,0,{}};
+            auto label = callOn(provider,"GetElementString",item,sizeof(item)) ?
+                getText(reinterpret_cast<std::uintptr_t>(&item.result),96) : std::wstring{};
+            if (label.empty()) label = gfxString(provider,std::to_wstring(i).c_str());
+            if (friendTab && (label == L"Invite To Party" || label == L"Invite to Party")) return i;
+            if (label == L"Add As Epic Friend" || label == L"Add as Epic Friend") add = i;
+        }
+        return add;
+    }
+    void syncCareerSocialNotices(const std::string& snapshot) {
+        const auto now = GetTickCount64();
+        if (snapshot.empty() || !offline() || now < nextSocialToast_) return;
+        const auto panel = nativeNotificationPanel();
+        if (!panel) return;
+        std::uintptr_t manager{};
+        if (!callOn(panel, "GetNotificationManager", manager, sizeof(manager)) ||
+            !isKind(manager, "NotificationManager_TA")) return;
+        const auto owner = snapshot.substr(0,snapshot.find('\t'));
+        std::istringstream input(snapshot);
+        std::string line;
+        while (std::getline(input,line)) {
+            if (!line.starts_with("career-notice\t")) continue;
+            std::istringstream columns(line);
+            std::string category,label,kind,id,issued;
+            std::getline(columns,category,'\t');
+            std::getline(columns,label,'\t');
+            std::getline(columns,kind,'\t');
+            std::getline(columns,id,'\t');
+            std::getline(columns,issued,'\t');
+            const auto key = owner + ':' + kind + ':' + id + ':' + issued;
+            if (kind=="grant" && std::find(socialToasts_.begin(),socialToasts_.end(),key)!=socialToasts_.end()) {
+                const int number = shopNumber(id);
+                if(number>0) acknowledgeFriendNotice(owner,number,"grant:"+issued);
+                continue;
+            }
+            if (id.empty() || issued.empty() || std::find(socialToasts_.begin(),socialToasts_.end(),key) != socialToasts_.end()) continue;
+            const auto name = fromUtf8(label);
+            if (name.empty() || name.size() > 64) continue;
+            std::wstring body;
+            if (kind == "grant") body = L"Career reward received";
+            else if (kind == "friend-sent") body = L"Friend request sent to " + name + L".";
+            else if (kind == "friend-accepted") body = name + L" accepted your friend request.";
+            else if (kind == "party-request") body = name + L" wants to join your group. Open Friends List to respond.";
+            else if (kind == "party-joined") body = name + L" joined your group.";
+            else if (kind == "party-declined") body = name + L" declined your group invitation.";
+            else continue;
+            std::uintptr_t notification{};
+            if (!callOn(manager,"PopUpOnlyNotification",notification,sizeof(notification)) || !notification) return;
+            const auto setText = [&](const char* setter, const std::wstring& value) {
+                const int size = static_cast<int>(value.size() + 1);
+                struct Text { Array value; std::uintptr_t result; };
+                Text args{{reinterpret_cast<std::uintptr_t>(value.c_str()),size,size},0};
+                return callOn(notification,setter,args,sizeof(args));
+            };
+            const bool published = setText("SetTitle",name) && setText("SetBody",body);
+            if (kind=="grant") {
+                if(!published)return;
+                const int number=shopNumber(id);
+                if(number>0)acknowledgeFriendNotice(owner,number,"grant:"+issued);
+            }
+            socialToasts_.push_back(key);
+            if (socialToasts_.size() > 64) socialToasts_.erase(socialToasts_.begin());
+            nextSocialToast_ = now + 2400;
+            cvarManager->log(published ? "Overhaul social: submitted native " + kind + " notification" :
+                "Overhaul social: native notification text unavailable");
+            return;
+        }
+    }
+    std::uintptr_t careerGroupOptions_ = 0;
+    int careerGroupOptionIndex_ = -1;
+    std::uint64_t careerGroupOptionUid_ = 0;
+    bool careerGroupRemovalOnly_ = false, careerRecentOption_ = false;
+    bool socialMouseDown_ = false, socialConfirmDown_ = false;
+    ULONGLONG nextSocialAction_ = 0;
+    std::uint64_t pendingCareerPartyUid_ = 0, careerPartyPopupUid_ = 0;
+    std::uintptr_t careerPartyPopup_ = 0;
+    ULONGLONG pendingCareerPartyUntil_ = 0;
+    int nativeOptionIndex(std::uintptr_t provider, const wchar_t* label) {
+        int index = -1;
+        const auto value = ScaleformValue::text(label);
+        gfxInvoke(provider,L"indexOf",&value,1,nullptr,&index);
+        return index;
+    }
+    void setCareerGroupOption(std::uintptr_t options, const SocialRow& player) {
+        const auto provider = gfxObject(options,L"dataProvider");
+        if (!provider) return;
+        const auto label = player.member ? L"Remove from group" :
+            player.joinRequest ? L"Accept group request" : L"Invite to group";
+        int index = nativeOptionIndex(provider,label);
+        if (index < 0) {
+            for (const auto* previous : {L"Invite to group",L"Accept group request",L"Remove from group",
+                L"Invite To Party",L"Invite to Party",L"Add As Epic Friend",L"Add as Epic Friend"}) {
+                index = nativeOptionIndex(provider,previous);
+                if (index >= 0) break;
+            }
+            const auto text = ScaleformValue::text(label);
+            if (index >= 0) {
+                const ScaleformValue args[]{ScaleformValue::whole(index),ScaleformValue::whole(1),text};
+                if (!gfxInvoke(provider,L"splice",args,3)) return;
+            } else {
+                if (!gfxInvoke(provider,L"push",&text,1)) return;
+            }
+            index = nativeOptionIndex(provider,label);
+            if (index < 0) return;
+            const auto count = gfxInt(provider,L"length").value_or(0);
+            if (count > 0) gfxSetInt(options,L"rowCount",count);
+            gfxInvoke(provider,L"invalidate",nullptr,0);
+            gfxInvoke(options,L"validateNow",nullptr,0);
+            logSocialStage(socialOptionStatus_,"Career social: published a native group menu row");
+        }
+        bindCareerGroupOption(options,index,player.uid,false);
+    }
+    void bindCareerGroupOption(std::uintptr_t options,int index,std::uint64_t uid,bool removalOnly,bool recent = false) {
+        if (careerGroupOptions_ != options || careerGroupOptionUid_ != uid)
+            socialMouseDown_ = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+        careerGroupOptions_ = options;
+        careerGroupOptionIndex_ = index;
+        careerGroupOptionUid_ = uid;
+        careerGroupRemovalOnly_ = removalOnly;
+        careerRecentOption_ = recent;
+    }
+    bool syncPartyCardRemoval() {
+        if (displayedParty_.empty() || !offline()) return false;
+        const auto stack = gameWrapper->GetMenuStack();
+        if (!stack) return false;
+        std::uintptr_t movie{};
+        const auto screen = topScaleformScreen(stack.memory_address,&movie);
+        const auto stage = gfxObject(screen,L"stage");
+        auto focus = gfxObject(stage,L"focus");
+        std::uintptr_t options{};
+        // PlayerContextMenu moves native focus to contextList when the card menu opens.
+        for (int depth = 0; focus && depth < 8; ++depth, focus = gfxObject(focus,L"parent")) {
+            options = gfxObject(focus,L"contextList");
+            if (options) break;
+        }
+        if (!options) {
+            for (const auto* path : {L"tagame.controls.PartyMemberTab.s_contextMenu",
+                L"tagame.controls::PartyMemberTab.s_contextMenu"}) {
+                focus = gfxObject(movie,path,"GetVariableObject");
+                options = gfxObject(focus,L"contextList");
+                if (options) break;
+            }
+        }
+        if (!options || !gfxBool(options,L"visible")) return false;
+        const auto cardName = gfxString(gfxObject(focus,L"playerNameTextField"),L"text");
+        const auto& rows = projectedSocialRows_;
+        const auto provider = gfxObject(options,L"dataProvider");
+        const int count = gfxInt(provider,L"length").value_or(0);
+        for (int i = 0; i < std::min(count,12); ++i) {
+            struct Element { int index, padding; std::uintptr_t cls, result; };
+            Element entry{i,0,0,0};
+            callOn(provider,"GetElementObject",entry,sizeof(entry));
+            const auto row = entry.result ? entry.result : gfxObject(provider,std::to_wstring(i).c_str());
+            const auto label = gfxString(row,L"label");
+            if (label != L"Add As Epic Friend" && label != L"Add as Epic Friend" &&
+                label != L"Remove From Group") continue;
+            const auto args = gfxObject(row,L"callbackArgs");
+            struct Argument { int index{}, padding{}; Array text{}; } first;
+            auto wire = callOn(args,"GetElementString",first,sizeof(first)) ?
+                getText(reinterpret_cast<std::uintptr_t>(&first.text),96) : std::wstring{};
+            if (wire.empty()) wire = gfxString(args,L"0");
+            const auto selectedId = std::find_if(friendPersonaIds_.begin(),friendPersonaIds_.end(),
+                [&](const auto& entry) { return !wire.empty() && entry.second == wire; });
+            const auto member = std::find_if(displayedParty_.begin(),displayedParty_.end(),[&](const auto uid) {
+                if (selectedId != friendPersonaIds_.end()) return selectedId->first == uid;
+                return !cardName.empty() && std::count_if(rows.begin(),rows.end(),[&](const SocialRow& row) {
+                        return row.member && row.name == cardName;
+                    }) == 1 && std::any_of(rows.begin(),rows.end(),[&](const SocialRow& row) {
+                        return row.member && row.uid == uid && row.name == cardName;
+                    });
+            });
+            if (member == displayedParty_.end()) continue;
+            if (label != L"Remove From Group") {
+                static constexpr wchar_t callback[] = L"callback";
+                struct Assign { Array member; ScaleformValue value; };
+                const int length = static_cast<int>(std::size(callback));
+                Assign clear{{reinterpret_cast<std::uintptr_t>(callback),length,length},ScaleformValue::null()};
+                if (!callOn(row,"Set",clear,sizeof(clear)) || !gfxSetString(row,L"label",L"Remove From Group")) return false;
+                gfxSetBool(row,L"bEnabled",true);
+                gfxInvoke(provider,L"invalidate",nullptr,0);
+                gfxInvoke(options,L"validateNow",nullptr,0);
+                const auto renderer = socialOptionRenderer(options,i);
+                if (renderer) gfxSetString(renderer,L"label",L"Remove From Group");
+                logSocialStage(socialOptionStatus_,"Career social: published a native party-card removal row");
+            }
+            bindCareerGroupOption(options,i,*member,true);
+            return true;
+        }
+        return false;
+    }
+    void rememberCareerPartyTarget(void* params) {
+        pendingCareerPartyUid_ = 0;
+        if (projectedSocialRows_.empty() || !offline()) return;
+        const auto id = read<CareerPersonaId>(reinterpret_cast<std::uintptr_t>(params));
+        if (!id || !std::all_of(std::begin(id->rest),std::end(id->rest),[](auto byte) { return byte == 0; })) return;
+        if (std::none_of(projectedSocialRows_.begin(),projectedSocialRows_.end(),[&](const SocialRow& row) {
+            return row.friendRow && row.uid == id->uid;
+        })) return;
+        pendingCareerPartyUid_ = id->uid;
+        pendingCareerPartyUntil_ = GetTickCount64() + 1200;
+    }
+    bool socialPanelActive_ = false;
+    void syncSocialContextAction() {
+        if (projectedSocialRows_.empty() || !offline()) { careerGroupOptions_ = 0; return; }
+        if (syncPartyCardRemoval()) return;
+        if (!socialPanelActive_) { careerGroupOptions_ = 0; return; }
+        const auto view = nativeFriendsView();
+        if (!view || !gfxObject(view,L"stage") || !gfxBool(view,L"visible")) {
+            careerGroupOptions_ = 0;
+            socialPanelActive_ = false;
+            return;
+        }
+        bool hasGroupOptions = false;
+        bool hasSocialList = false;
+        for (const bool friendTab : {false,true}) {
+            const auto list = gfxObject(view,friendTab ? L"friendsListMenu" : L"recentListMenu");
+            if (!list || !gfxBool(list,L"visible")) continue;
+            hasSocialList = true;
+            const auto options = gfxObject(list,L"optionsScrollingList");
+            if (!options) continue;
+            const auto selected = selectedSocialPersona(list);
+            const auto& ids = friendTab ? friendPersonaIds_ : recentPersonaIds_;
+            const auto key = std::find_if(ids.begin(),ids.end(),[&](const auto& row) {
+                return !selected.empty() && row.second == selected;
+            });
+            auto uid = key == ids.end() ? 0 : key->first;
+            if (!uid && friendTab && selected.empty()) {
+                if (options == careerPartyPopup_) uid = careerPartyPopupUid_;
+                else if (pendingCareerPartyUid_ && GetTickCount64() < pendingCareerPartyUntil_) {
+                    careerPartyPopup_ = options;
+                    uid = careerPartyPopupUid_ = std::exchange(pendingCareerPartyUid_,0);
+                }
+            }
+            if (!uid) continue;
+            const auto player = std::find_if(projectedSocialRows_.begin(),projectedSocialRows_.end(),[&](const SocialRow& row) {
+                return row.uid == uid && row.friendRow == friendTab;
+            });
+            if (player == projectedSocialRows_.end()) continue;
+            if (friendTab) {
+                setCareerGroupOption(options,*player);
+                hasGroupOptions = careerGroupOptions_ == options;
+                continue;
+            }
+            const auto provider = gfxObject(options,L"dataProvider");
+            if (!provider || !gfxBool(options,L"visible")) continue;
+            constexpr auto label = L"Add as Friend";
+            auto index = nativeOptionIndex(provider,label);
+            if (index < 0) {
+                for (const auto* old : {L"Add As Epic Friend",L"Add as Epic Friend"}) {
+                    index = nativeOptionIndex(provider,old);
+                    if (index >= 0) break;
+                }
+                if (index < 0) {
+                    const auto count = gfxInt(options,L"rowCount").value_or(0);
+                    if (count > 0 && count <= 12) index = socialOptionIndex(provider,count,false);
+                }
+                if (index < 0) continue;
+                const auto renderer = socialOptionRenderer(options,index);
+                if (!renderer) continue;
+                if (gfxString(renderer,L"label") != label && gfxSetString(renderer,L"label",label)) {
+                    gfxInvoke(renderer,L"validateNow",nullptr,0);
+                    logSocialStage(socialOptionStatus_,"Career social: renamed the live recent-player option");
+                }
+            }
+            bindCareerGroupOption(options,index,player->uid,false,true);
+            hasGroupOptions = true;
+        }
+        if (!hasGroupOptions) careerGroupOptions_ = 0;
+        if (!hasSocialList) socialPanelActive_ = false;
+    }
+    void activateCareerGroupOption(bool mouse, bool confirm) {
+        const auto options = careerGroupOptions_;
+        if (!options || GetTickCount64() < nextSocialAction_ || !gfxBool(options,L"visible")) return;
+        const auto stage = gfxObject(options,L"stage");
+        if (!stage) return;
+        bool matches = false;
+        if (mouse) {
+            const auto x = gfxFloat(options,L"mouseX"), y = gfxFloat(options,L"mouseY");
+            const auto padding = gfxObject(options,L"padding");
+            const auto margin = gfxFloat(options,L"margin").value_or(0);
+            const auto scroll = gfxInt(options,L"scrollPosition").value_or(0);
+            const auto spacing = gfxFloat(options,L"spacing").value_or(0);
+            const auto height = gfxFloat(options,L"rowHeight").value_or(spacing);
+            const auto width = gfxFloat(options,L"width").value_or(0);
+            const auto left = margin + gfxFloat(padding,L"left").value_or(0);
+            const auto right = width - margin - gfxFloat(padding,L"right").value_or(0);
+            const auto row = careerGroupOptionIndex_ - scroll;
+            const auto top = margin + gfxFloat(padding,L"top").value_or(0) + row*(spacing > 0 ? spacing : height);
+            matches = row >= 0 && x && y && *x >= left && *x < right && *y >= top && *y < top + height;
+        } else if (confirm && gfxInt(options,L"selectedIndex") == careerGroupOptionIndex_) {
+            auto focus = gfxObject(stage,L"focus");
+            for (int depth = 0; focus && depth < 16; ++depth, focus = gfxObject(focus,L"parent")) {
+                if (focus == options) { matches = true; break; }
+                if (focus == stage) break;
+            }
+        }
+        if (!matches) return;
+        const auto snapshot = session();
+        const auto owner = snapshot.substr(0,snapshot.find('\t'));
+        const auto rows = careerSocialRows(snapshot);
+        const auto player = std::find_if(rows.begin(),rows.end(),[&](const SocialRow& row) {
+            return row.friendRow != careerRecentOption_ && row.uid == careerGroupOptionUid_;
+        });
+        if (owner.empty() || player == rows.end() || (careerGroupRemovalOnly_ && !player->member)) return;
+        const auto action = careerRecentOption_ ? "invite-recent" :
+            player->member ? "remove-party" : player->joinRequest ? "accept-party" : "invite-party";
+        if (sendRequest(owner,action,player->code)) {
+            nextSocialAction_ = GetTickCount64() + 1200;
+            if (careerRecentOption_) {
+                const auto list = gfxObject(nativeFriendsView(),L"recentListMenu");
+                if (list) gfxInvoke(list,L"hideOptionsScrollingList",nullptr,0);
+            }
+        }
+    }
+    void readSocialContextClick() {
+        if (!careerGroupOptions_) return;
+        DWORD foregroundProcess = 0;
+        GetWindowThreadProcessId(GetForegroundWindow(),&foregroundProcess);
+        if (foregroundProcess != GetCurrentProcessId()) return;
+        const bool mouse = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+        XINPUT_STATE pad{};
+        const bool confirm = (GetAsyncKeyState(VK_RETURN) & 0x8000) != 0 ||
+            (XInputGetState(0,&pad) == ERROR_SUCCESS && (pad.Gamepad.wButtons & XINPUT_GAMEPAD_A) != 0);
+        const bool wasDown = std::exchange(socialMouseDown_,mouse);
+        const bool wasConfirmed = std::exchange(socialConfirmDown_,confirm);
+        const bool clicked = mouse && !wasDown;
+        const bool selected = confirm && !wasConfirmed;
+        if ((!clicked && !selected) || !offline()) return;
+        activateCareerGroupOption(clicked,selected);
+    }
+    static std::vector<SocialRow> careerSocialRows(const std::string& snapshot) {
+        std::istringstream input(snapshot);
+        std::string line;
+        std::getline(input, line);
+        std::vector<SocialRow> rows;
+        while (std::getline(input, line)) {
+            const bool friendRow = line.starts_with("career-friend\t");
+            if (!friendRow && !line.starts_with("career-recent\t")) continue;
+            std::istringstream columns(line);
+            std::string category, label, player, codeText, rankedId, member, request;
+            if (!std::getline(columns, category, '\t') || !std::getline(columns, label, '\t') ||
+                !std::getline(columns, player, '\t') || !std::getline(columns, codeText, '\t')) continue;
+            if (!codeText.empty() && codeText.back() == '\r') codeText.pop_back();
+            unsigned code{};
+            const auto codeEnd = codeText.data() + codeText.size();
+            const auto [end,error] = std::from_chars(codeText.data(),codeEnd,code);
+            if (error != std::errc{} || end != codeEnd || code >= 2000000000) continue;
+            auto name = code == 0 ? std::wstring(L"Zen") : fromUtf8(label);
+            if (name.empty() || name.size() > 64) continue;
+            std::getline(columns,rankedId,'\t');
+            std::getline(columns,member,'\t');
+            std::getline(columns,request,'\t');
+            rows.push_back({code == 0 ? zenPersonaUid : careerPersonaBase + code, code, std::move(name),
+                friendRow, member == "1", request == "1"});
+        }
+        return rows;
+    }
+    bool returnedFromMatch_=false;
+    ULONGLONG verifyFriendsAt_=0;
+    int bindingRetries_=0;
+    std::string projectedSnapshot_;
+    void resetSocialMenuBindings() {
+        projectedSnapshot_.clear();
+        recentPersonaIds_.clear();
+        friendPersonaIds_.clear();
+        friendOrderUids_.clear();
+        friendInfoRows_.clear();
+        verifyFriendsAt_=0;
+        careerGroupOptions_ = careerPartyPopup_ = 0;
+        pendingCareerPartyUid_ = careerPartyPopupUid_ = 0;
+        friendProjectionKey_.reset();
+        recentProjectionKey_.reset();
+        unavailableFriendsKey_.reset();
+        bindingRetries_=0;
+        friendProjectionRetryKey_.reset();
+        friendProjectionRetryAt_ = 0;
+        unavailableRecentKey_.reset();
+        careerAvatarSnapshot_.clear();
+    }
+    void clearCareerSocialProjection() {
+        const auto friends = std::exchange(zenProjectedFriends_, 0);
+        if (friends) {
+            for (const auto& row : projectedSocialRows_)
+                removeSocialRow(friends,row.uid,row.friendRow ? "PlatformFriends" : "Recent");
+            refreshNativeFriends(friends);
+            refreshNativeSocialTable(friends,"Recent","PersonasRecent");
+        }
+        projectedSocialRows_.clear();
+        resetSocialMenuBindings();
+    }
+    void syncCareerSocialProjection(const std::string& snapshot, std::uintptr_t friends = 0,
+        bool refreshRecent = false, bool tabOpened = false) {
+        if (syncingSocial_ || !offline()) return;
+        const bool verify=verifyFriendsAt_ && GetTickCount64()>=verifyFriendsAt_;
+        if(!verify && !friends && !refreshRecent && !tabOpened && zenProjectedFriends_ &&
+            !snapshot.empty() && snapshot==projectedSnapshot_ &&
+            (!friendProjectionRetryAt_ || GetTickCount64()<friendProjectionRetryAt_))return;
+        if (snapshot.empty()) {
+            if (zenProjectedFriends_) clearCareerSocialProjection();
+            return;
+        }
+        const auto stack = gameWrapper->GetMenuStack();
+        if (!stack) return;
+        const auto shell = objectProperty(stack.memory_address,"Shell");
+        const auto store = objectProperty(shell,"DataStore");
+        if (!shell || shell != menuShell_ || !isKind(store,"GFxDataStore_X")) return;
+        if (!friends) friends = nativeSocialSingleton(stack.memory_address,"Personas","GFxData_Friends_TA",
+            L"TAGame.GFxData_Friends_TA",false);
+        if (!friends && objectProperty(mainMenu_,"Shell") == shell)
+            friends = nativeSocialSingleton(mainMenu_,"Personas","GFxData_Friends_TA",L"TAGame.GFxData_Friends_TA",false);
+        if (!friends || objectProperty(objectProperty(friends,"Shell"),"DataStore") != store) return;
+        auto rows = careerSocialRows(snapshot);
+        if (rows.empty() && !zenProjectedFriends_) return;
+        std::stable_sort(rows.begin(),rows.end(),[](const SocialRow& a,const SocialRow& b) {
+            return a.uid==b.uid ? a.friendRow>b.friendRow : a.uid<b.uid;
+        });
+        rows.erase(std::unique(rows.begin(),rows.end(),[](const auto& a,const auto& b){
+            return a.uid==b.uid;
+        }),rows.end());
+        std::string friendKey, recentKey;
+        for (const auto& row : rows)
+            (row.friendRow ? friendKey : recentKey) += std::to_string(row.uid) + ':' + toUtf8(row.name) + '\n';
+        const bool newView = zenProjectedFriends_ != friends;
+        // A missing binding cannot recover just by polling the same view and identities.
+        // Retry when the view changes, the roster changes, or the user opens that tab.
+        const bool retryFriends = friendProjectionRetryAt_ && friendProjectionRetryKey_ == friendKey &&
+            GetTickCount64() >= friendProjectionRetryAt_;
+        const bool reopened=tabOpened && !refreshRecent;
+        if(verify)verifyFriendsAt_=0;
+        const bool rosterChanged = !friendProjectionKey_ ? unavailableFriendsKey_!=friendKey : *friendProjectionKey_!=friendKey;
+        bool updateFriends = newView || rosterChanged || retryFriends;
+        if(!updateFriends && (reopened || verify) && friendProjectionKey_ && !friendKey.empty()){
+            const auto native=nativeFriendsRows(friends,"PlatformFriends");
+            const auto table=findName("PersonasPlatformFriends"), column=findName("PersonaId");
+            CountParams count{table,0};
+            updateFriends=!native || table.index<0 || !callOn(store,"GetRowCount",count,sizeof(count)) ||
+                count.value!=native->count;
+            for(const auto& row:rows) {
+                if(updateFriends)break;
+                if(!row.friendRow)continue;
+                const int index=careerFriendIndex(*native,row.uid);
+                const auto wire=friendPersonaIds_.find(row.uid);
+                updateFriends=index<0 || wire==friendPersonaIds_.end() ||
+                    socialText(store,table,index,column)!=wire->second || !friendInfoRows_.contains(row.uid) ||
+                    socialText(store,findName("PersonaInfo"),friendInfoRows_.at(row.uid),findName("PlayerID"))!=wire->second;
+            }
+        }
+        bool recentLost = false;
+        if (refreshRecent && recentProjectionKey_ == recentKey && !recentKey.empty()) {
+            const auto native = nativeFriendsRows(friends,"Recent");
+            const auto first = std::find_if(rows.begin(),rows.end(),[](const SocialRow& row) { return !row.friendRow; });
+            const auto last = std::find_if(rows.rbegin(),rows.rend(),[](const SocialRow& row) { return !row.friendRow; });
+            const auto expected = std::count_if(rows.begin(),rows.end(),[](const SocialRow& row) { return !row.friendRow; });
+            recentLost = !native || native->count < expected ||
+                (first != rows.end() && careerFriendIndex(*native,first->uid) < 0) ||
+                (last != rows.rend() && last->uid != first->uid && careerFriendIndex(*native,last->uid) < 0);
+        }
+        const bool updateRecent = newView || ((recentLost || recentProjectionKey_ != recentKey) &&
+            (unavailableRecentKey_ != recentKey || (tabOpened && refreshRecent)));
+        if (!updateFriends && !updateRecent) {
+            projectedSnapshot_=snapshot;
+            projectedSocialRows_ = std::move(rows);
+            return;
+        }
+        const auto started = GetTickCount64();
+        syncingSocial_ = true;
+        if (newView) resetSocialMenuBindings();
+        projectedSnapshot_=snapshot;
+        if (retryFriends) friendProjectionRetryAt_ = 0;
+        zenProjectedFriends_ = friends;
+        bool friendsComplete = true, recentComplete = true, presenceChanged=false;
+        if(updateFriends){
+            if(rosterChanged || friendProjectionRetryKey_!=friendKey)bindingRetries_=0;
+            if(reopened||newView||rosterChanged)verifyFriendsAt_=GetTickCount64()+2400;
+            // Native sorting can run synchronously inside AddFriendData, before GFx binds a name.
+            friendOrderUids_.clear();
+            friendInfoRows_.clear();
+            for(const auto& row:rows)if(row.friendRow)friendOrderUids_.insert(row.uid);
+            std::erase_if(friendPersonaIds_,[&](const auto& pair){return !friendOrderUids_.contains(pair.first);});
+        }
+        for (const auto& old : projectedSocialRows_) {
+            if (old.friendRow ? !updateFriends : !updateRecent) continue;
+            if (std::none_of(rows.begin(), rows.end(), [&](const SocialRow& row) {
+                return old.uid == row.uid && old.friendRow == row.friendRow;
+            })) removeSocialRow(friends,old.uid,old.friendRow ? "PlatformFriends" : "Recent");
+        }
+        std::vector<std::pair<const SocialRow*,std::uintptr_t>> recent, friendRows;
+        const auto factory = rows.empty() ? 0 : nativeSocialSingleton(friends,"PersonaFactory",
+            "GFxData_Personas_TA",L"TAGame.GFxData_Personas_TA",true);
+        for (const auto& row : rows) {
+            if (row.friendRow ? !updateFriends : !updateRecent) continue;
+            auto& complete = row.friendRow ? friendsComplete : recentComplete;
+            const auto fieldName = row.friendRow ? "PlatformFriends" : "Recent";
+            std::uintptr_t personaRow{};
+            const auto persona = factory ? ensureCareerPersona(friends,row.uid,row.name,&personaRow,factory) : 0;
+            const auto nativeRows = nativeFriendsRows(friends,fieldName);
+            if (!nativeRows || !persona) {
+                logSocialStage(socialProjectionStatus_, !nativeRows ? "Career social: native array unavailable" :
+                    "Career social: could not bind a local persona");
+                complete = false;
+                continue;
+            }
+            // Bind membership even if the persona's Scaleform row is not ready yet.
+            if (careerFriendIndex(*nativeRows,row.uid)<0 && !appendSocialRow(friends,persona,fieldName)) {
+                complete=false;
+                logSocialStage(socialProjectionStatus_,"Career social: membership append failed");
+                continue;
+            }
+            if (row.friendRow) {
+                presenceChanged|=markFriendOnline(persona,personaRow,friends);
+                friendRows.emplace_back(&row,personaRow);
+            } else recent.emplace_back(&row,personaRow);
+            if (row.uid == zenPersonaUid && !zenAvatarRow_) ensureZenPortrait(friends);
+        }
+        bool friendsChanged = false, recentChanged = false;
+        if (updateFriends) {
+            friendsComplete = syncNativeSocialCount(friends,"PlatformFriends","PersonasPlatformFriends",friendsChanged) && friendsComplete;
+        }
+        if (updateRecent) {
+            recentComplete = syncNativeSocialCount(friends,"Recent","PersonasRecent",recentChanged) && recentComplete;
+            recentPersonaIds_.clear();
+        }
+        for (const auto& [player,personaRow] : recent)
+            if (!publishSocialPersona(friends,personaRow,*player,recentChanged)) recentComplete = false;
+        // Read final IDs only once every AddFriendData and row-count update has run.
+        for (const auto& [player,personaRow] : friendRows) {
+            const auto& row=*player;
+            auto wire = personaWireId(store,personaRow);
+            // Offline personas can share the empty platform identifier after a menu rebuild.
+            // Keep both Scaleform tables keyed to the same career-only identity.
+            if (wire.empty() || std::any_of(friendPersonaIds_.begin(),friendPersonaIds_.end(),
+                [&](const auto& entry){return entry.first!=row.uid && entry.second==wire;})) {
+                const auto local=L"RLC_"+std::to_wstring(row.uid);
+                if(setSocialText(store,findName("PersonaInfo"),personaIndex(personaRow),findName("PlayerID"),local,presenceChanged))
+                    wire=personaWireId(store,personaRow);
+            }
+            if (wire.empty() || std::any_of(friendPersonaIds_.begin(),friendPersonaIds_.end(),
+                [&](const auto& entry) { return entry.first != row.uid && entry.second == wire; })) {
+                logSocialStage(socialProjectionStatus_,"Career social: missing or duplicate PlayerID");
+                friendsComplete = false;
+                continue;
+            }
+            friendInfoRows_[row.uid]=personaIndex(personaRow);
+            friendPersonaIds_.insert_or_assign(row.uid,wire);
+            if (!publishSocialPersona(friends,personaRow,*player,friendsChanged)) {
+                logSocialStage(socialProjectionStatus_,"Career social: failed to publish PlatformFriends PersonaId");
+                friendsComplete = false;
+            }
+        }
+        projectedSocialRows_ = std::move(rows);
+        if(presenceChanged)dirtyNativeSocialTable(friends,"PersonaInfo");
+        if(friendsChanged||presenceChanged|| (updateFriends && friendsComplete && friendProjectionKey_!=friendKey))
+            dirtyNativeSocialTable(friends,"PersonasPlatformFriends");
+        if (recentChanged) dirtyNativeSocialTable(friends,"PersonasRecent");
+        if (updateFriends) {
+            if (!friendPersonaIds_.empty()) careerAvatarSnapshot_.clear();
+            unavailableFriendsKey_ = friendsComplete ? std::nullopt : std::optional(friendKey);
+            if (friendsComplete) {
+                bindingRetries_=0;
+                friendProjectionRetryAt_=0;
+                friendProjectionKey_ = std::move(friendKey);
+                cvarManager->log("Overhaul social: Friends List committed " + std::to_string(friendRows.size()) + " identities");
+            } else {
+                friendProjectionKey_.reset();
+                if(bindingRetries_<5){
+                    friendProjectionRetryKey_ = friendKey;
+                    friendProjectionRetryAt_ = GetTickCount64() + (700ull<<bindingRetries_++);
+                } else friendProjectionRetryAt_=GetTickCount64()+30000;
+            }
+        }
+        if (updateRecent) {
+            unavailableRecentKey_ = recentComplete ? std::nullopt : std::optional(recentKey);
+            if (recentComplete) recentProjectionKey_ = std::move(recentKey);
+            else recentProjectionKey_.reset();
+        }
+        if (!friendsComplete || !recentComplete) logSocialStage(socialProjectionStatus_,"Career social: persona row bindings unavailable");
+        else {
+            const auto count = std::count_if(projectedSocialRows_.begin(),projectedSocialRows_.end(),
+                [](const SocialRow& row) { return !row.friendRow; });
+            const auto status = "Career social: projected " + std::to_string(count) + " recent players and " +
+                std::to_string(projectedSocialRows_.size() - count) + " friends";
+            logSocialStage(socialProjectionStatus_,status.c_str());
+        }
+        syncingSocial_ = false;
+        const auto elapsed = GetTickCount64() - started;
+        if (elapsed >= 100) cvarManager->log("Overhaul social: projection took " + std::to_string(elapsed) + " ms");
+    }
+    void requestRecentFriend(std::uintptr_t friends, void* params) {
+        if (!offline() || !isKind(friends,"GFxData_Friends_TA") || GetTickCount64() < nextSocialAction_) return;
+        const auto id = read<CareerPersonaId>(reinterpret_cast<std::uintptr_t>(params));
+        if (!id || !std::all_of(std::begin(id->rest),std::end(id->rest),[](auto byte) { return byte == 0; })) return;
+        const auto snapshot = session();
+        const auto rows = careerSocialRows(snapshot);
+        const auto row = std::find_if(rows.begin(),rows.end(),[&](const SocialRow& entry) {
+            return !entry.friendRow && entry.uid == id->uid;
+        });
+        if (row == rows.end()) return;
+        const auto owner = snapshot.substr(0,snapshot.find('\t'));
+        if (sendRequest(owner,"invite-recent",row->code)) nextSocialAction_ = GetTickCount64() + 1200;
+    }
+    std::vector<SocialRow> projectedSocialRows_;
+    std::map<std::uint64_t,std::wstring> recentPersonaIds_;
+    std::map<std::uint64_t,int> friendInfoRows_;
+    std::set<std::uint64_t> friendOrderUids_;
+    std::map<std::uint64_t,std::wstring> friendPersonaIds_;
+    std::string friendOrderStatus_;
+    struct FriendOrderLayout { int stride; std::optional<int> idOffset; };
+    std::uintptr_t friendOrderClass_ = 0;
+    std::optional<FriendOrderLayout> friendOrderLayout_;
+    std::optional<FriendOrderLayout> findFriendOrderLayout(std::uintptr_t cls) {
+        const auto fn = field(cls,"GetSortedPlatformFriends");
+        const auto result = field(fn,"ReturnValue");
+        const auto offset = property(fn,"ReturnValue",sizeof(Array));
+        if (!offset || *offset != 0 || read<std::uint16_t>(fn + 0x146) != sizeof(Array) ||
+            objectName(classOf(result)) != "ArrayProperty") {
+            logSocialStage(friendOrderStatus_,"Career social: unsupported native friend-list return signature");
+            return {};
+        }
+        const auto inner = read<std::uintptr_t>(result + 0xC8).value_or(0);
+        const auto stride = read<int>(inner + 0x74).value_or(0);
+        const auto innerKind = objectName(classOf(inner));
+        const bool strings = innerKind == "StrProperty" && stride == sizeof(Array);
+        const auto type = innerKind == "StructProperty" ? read<std::uintptr_t>(inner + 0xC8).value_or(0) : 0;
+        const auto typeName = objectName(type);
+        std::optional<int> idOffset;
+        if (typeName == "UniqueNetId" && stride == sizeof(CareerPersonaId)) idOffset = 0;
+        if (typeName == "PersonaDataId") idOffset = property(type,"PersonaId",sizeof(CareerPersonaId));
+        if (!strings && (!idOffset || stride > 128 || stride < *idOffset + static_cast<int>(sizeof(CareerPersonaId)))) {
+            logSocialStage(friendOrderStatus_,"Career social: unsupported native friend-list row type");
+            return {};
+        }
+        return FriendOrderLayout{stride,idOffset};
+    }
+    void stabilizeCareerFriendOrder(std::uintptr_t friends,void* params) {
+        if (!params || !friends || friends != zenProjectedFriends_ || friendOrderUids_.size() < 2) return;
+        const auto cls = classOf(friends);
+        if (cls != friendOrderClass_ || !friendOrderLayout_) {
+            friendOrderClass_ = cls;
+            friendOrderLayout_ = findFriendOrderLayout(cls);
+        }
+        if (!friendOrderLayout_) return;
+        const auto [stride,idOffset] = *friendOrderLayout_;
+        const auto array = read<Array>(reinterpret_cast<std::uintptr_t>(params));
+        if (!array || array->count < 2 || array->count > 2048 || array->capacity < array->count || !array->data) return;
+        std::vector<std::uint8_t> original(static_cast<std::size_t>(array->count) * stride);
+        if (!ReadProcessMemory(GetCurrentProcess(),reinterpret_cast<const void*>(array->data),
+            original.data(),original.size(),nullptr)) return;
+        std::vector<std::size_t> slots;
+        std::map<std::uint64_t,std::size_t> ordered;
+        for (std::size_t at = 0; at < original.size(); at += stride) {
+            std::uint64_t uid{};
+            if (!idOffset) {
+                const auto wire = getText(reinterpret_cast<std::uintptr_t>(original.data() + at),96);
+                const auto match = std::find_if(friendPersonaIds_.begin(),friendPersonaIds_.end(),
+                    [&](const auto& entry) { return entry.second == wire; });
+                if (match != friendPersonaIds_.end()) uid = match->first;
+            } else {
+                CareerPersonaId id;
+                std::memcpy(&id,original.data() + at + *idOffset,sizeof(id));
+                if (friendOrderUids_.contains(id.uid) &&
+                    std::all_of(std::begin(id.rest),std::end(id.rest),[](auto byte) { return byte == 0; })) uid = id.uid;
+            }
+            if (!uid) continue;
+            if (!ordered.emplace(uid,at).second) return;
+            slots.push_back(at);
+        }
+        if (slots.size() < 2) return;
+        // Move only intact rows for the career IDs. The native list owns all strings.
+        auto output = original;
+        auto slot = slots.begin();
+        for (const auto& [uid,at] : ordered)
+            std::memcpy(output.data() + *slot++,original.data() + at,stride);
+        if (output == original) return;
+        if (WriteProcessMemory(GetCurrentProcess(),reinterpret_cast<void*>(array->data),output.data(),output.size(),nullptr)) {
+            const auto status = "Career social: stabilized native ordering for " + std::to_string(slots.size()) + " friends";
+            logSocialStage(friendOrderStatus_,status.c_str());
+        }
+    }
+    std::uintptr_t careerPartyStore_ = 0, careerPartyScene_ = 0;
+    std::vector<std::uint64_t> displayedParty_, displayedPartyCars_;
+    std::vector<std::uintptr_t> ownedPartyPreviewActors_;
+    std::string partyPresetStatus_;
+    std::string lastPartySnapshot_, partyMembershipKey_;
+    bool partySceneDirty_ = true;
+    unsigned partySceneRetries_ = 0;
+    struct PartyPreset {
+        std::vector<std::pair<int,int>> parts;
+        int teamFinish{}, customFinish{};
+    };
+    using PartyPresets = std::map<unsigned,PartyPreset>;
+    static PartyPresets partyPresets(const std::string& snapshot) {
+        PartyPresets result;
+        std::istringstream input(snapshot);
+        std::string line;
+        while (std::getline(input,line)) {
+            if (!line.starts_with("career-party-preset\t")) continue;
+            std::istringstream fields(line);
+            std::string kind,name,code,parts,teamFinish,customFinish;
+            if (!std::getline(fields,kind,'\t') || !std::getline(fields,name,'\t') ||
+                !std::getline(fields,code,'\t') || !std::getline(fields,parts,'\t')) continue;
+            unsigned key{};
+            const auto codeEnd = code.data() + code.size();
+            const auto parsed = std::from_chars(code.data(),codeEnd,key);
+            if (parsed.ec != std::errc{} || parsed.ptr != codeEnd || key >= 2000000000) continue;
+            std::istringstream products(parts);
+            std::string part;
+            auto& preset = result[key];
+            std::getline(fields,teamFinish,'\t');
+            std::getline(fields,customFinish);
+            preset.teamFinish = shopNumber(teamFinish);
+            preset.customFinish = shopNumber(customFinish);
+            auto& target = preset.parts;
+            while (target.size() < 8 && std::getline(products,part,',')) {
+                const auto colon = part.find(':');
+                if (colon == std::string::npos) continue;
+                const auto end = part.data() + part.size();
+                const auto middle = part.data() + colon;
+                int id{},paint{};
+                const auto product = std::from_chars(part.data(),middle,id);
+                const auto colour = std::from_chars(middle+1,end,paint);
+                if (product.ec == std::errc{} && product.ptr == middle && id > 0 &&
+                    colour.ec == std::errc{} && colour.ptr == end && paint >= 0)
+                    target.emplace_back(id,paint);
+            }
+        }
+        return result;
+    }
+    bool applyPartyPreset(std::uintptr_t actor,std::uintptr_t templateActor,const PartyPreset& preset) {
+        struct Loadout { Array products; std::uint8_t settings[32]; Array instances; };
+        static_assert(sizeof(Loadout) == 64);
+        const auto offset = inheritedProperty<Loadout>(classOf(templateActor),"Loadout");
+        auto display = offset ? read<Loadout>(templateActor + *offset) : std::nullopt;
+        if (!display || display->products.count <= 0 || display->products.count > 128 ||
+            display->products.capacity < display->products.count) return false;
+        auto items = gameWrapper->GetItemsWrapper();
+        if (!items) return false;
+        std::vector<int> products(display->products.count);
+        std::vector<ProductInstanceID> instances(products.size());
+        for (const auto& [id,paint] : preset.parts) {
+            auto product = items.GetProduct(id);
+            auto slot = product ? product.GetSlot() : ProductSlotWrapper(0);
+            const auto index = slot ? slot.GetSlotIndex() : -1;
+            if (index < 0 || static_cast<std::size_t>(index) >= products.size()) continue;
+            auto required = product.GetRequiredProduct();
+            if (required && required.GetID() != products.front()) continue;
+            products[index] = id;
+            instances[index] = {0,static_cast<unsigned long long>(id)};
+            if (const auto variant = findPaintedItem(id,paint); paint && variant != paintedItems_.end())
+                instances[index] = variant->second.instance;
+        }
+        if (products.front() <= 0) return false;
+        const auto count = static_cast<int>(products.size());
+        display->products = {reinterpret_cast<std::uintptr_t>(products.data()),count,count};
+        display->instances = {reinterpret_cast<std::uintptr_t>(instances.data()),count,count};
+        // CarPreviewActor.SetLoadout takes the loadout, slot delay, and a bool result.
+        // Validate the current build's layout before passing any product arrays.
+        struct SetLoadout { Loadout value; float delay; std::uint32_t applied; };
+        static_assert(sizeof(SetLoadout) == 72);
+        auto owner = classOf(actor);
+        std::uintptr_t fn{};
+        for (int depth = 0; owner && !fn && depth < 16; ++depth, owner = superOf(owner))
+            fn = field(owner,"SetLoadout");
+        const auto member = field(fn,"InLoadout");
+        if (objectName(classOf(member)) != "StructProperty" ||
+            objectName(read<std::uintptr_t>(member + 0xC8).value_or(0)) != "LoadoutData" ||
+            property(fn,"InLoadout",sizeof(Loadout)) != 0 ||
+            property(fn,"InActivatePreviewSlotDelay",sizeof(float)) != offsetof(SetLoadout,delay) ||
+            property(fn,"ReturnValue",sizeof(std::uint32_t)) != offsetof(SetLoadout,applied)) {
+            logSocialStage(partyPresetStatus_,"Career party: native SetLoadout parameters do not match");
+            return false;
+        }
+        const auto loadoutType = read<std::uintptr_t>(member + 0xC8).value_or(0);
+        const auto paintField = field(loadoutType,"TeamPaint");
+        const auto paintType = read<std::uintptr_t>(paintField + 0xC8).value_or(0);
+        if (property(loadoutType,"TeamPaint",16) == offsetof(Loadout,settings) &&
+            property(paintType,"TeamFinishID",sizeof(int)) == 8 &&
+            property(paintType,"CustomFinishID",sizeof(int)) == 12) {
+            std::memcpy(display->settings + 8,&preset.teamFinish,sizeof(int));
+            std::memcpy(display->settings + 12,&preset.customFinish,sizeof(int));
+        }
+        SetLoadout args{*display,0,0};
+        return callOn(actor,"SetLoadout",args,sizeof(args)) &&
+            (args.applied != 0 || readArray<int>(actor + *offset) == products);
+    }
+    std::uintptr_t careerPartyMenuScene() {
+        const auto game = largeObjectProperty(crateWorld(),"Game");
+        auto scene = isKind(game,"GameInfo_GFxMenu_TA") ? largeObjectProperty(game,"CarPreviewSet") : 0;
+        if (!scene && isKind(garage_,"GFxData_Garage_TA")) scene = objectProperty(garage_,"CarPreviewSet");
+        if (!isKind(scene,"CarPreviewSet_TA")) return 0;
+        const auto party = objectProperty(scene,"OnlineParty");
+        std::uint32_t inParty = 1;
+        if (!callOn(party,"IsInParty",inParty,sizeof(inParty)) &&
+            !callOn(party,"IsInParty",inParty,1)) return 0;
+        return inParty ? 0 : scene;
+    }
+    void syncCareerPartyCars(std::uintptr_t scene,const std::vector<const SocialRow*>& members,const PartyPresets& presets) {
+        std::vector<std::uint64_t> ids;
+        for (const auto* member : members) ids.push_back(member->uid);
+        if (careerPartyScene_ && (!scene || scene == careerPartyScene_)) {
+            for (const auto actor : ownedPartyPreviewActors_) {
+                if (!isKind(actor,"CarPreviewActor_TA")) continue;
+                std::uint32_t hidden = 1;
+                if (!callOn(actor,"SetPreviewHidden",hidden,sizeof(hidden)))
+                    callOn(actor,"SetPreviewHidden",hidden,1);
+            }
+        }
+        ownedPartyPreviewActors_.clear();
+        displayedPartyCars_.clear();
+        careerPartyScene_ = scene;
+        if (!scene || members.empty()) return;
+        const auto offset = inheritedProperty<Array>(classOf(scene),"CarPreviewActors");
+        const auto list = offset ? read<Array>(scene + *offset) : std::nullopt;
+        if (!list || list->count < 2 || list->count > 16 || list->capacity < list->count) return;
+        const auto actors = readArray<std::uintptr_t>(scene + *offset);
+        const auto stack = gameWrapper->GetMenuStack();
+        auto shell = objectProperty(mainMenu_,"Shell");
+        if (!shell && stack) shell = objectProperty(stack.memory_address,"Shell");
+        const auto store = objectProperty(shell,"DataStore");
+        const auto localTable = findName("LocalPlayer");
+        CountParams locals{localTable,-1};
+        if (localTable.index < 0 || !callOn(store,"GetRowCount",locals,sizeof(locals)) || locals.value != 1) return;
+        const auto profile = objectProperty(objectProperty(shell,"Player"),"Profile");
+        if (!isKind(profile,"Profile_TA")) return;
+        std::size_t next = 0;
+        std::size_t themed = 0;
+        // The native season preview also starts its spare cars after the local player slots.
+        for (std::size_t i = 1; i < actors.size() && next < members.size(); ++i) {
+            const auto actor = actors[i];
+            if (!isKind(actor,"CarPreviewActor_TA")) continue;
+            auto source = profile;
+            if (!callOn(actor,"RefreshLoadout",source,sizeof(source))) continue;
+            const auto preset = presets.find(members[next]->code);
+            if (preset != presets.end() && applyPartyPreset(actor,actor,preset->second)) ++themed;
+            else logSocialStage(partyPresetStatus_,"Career party: displayed a spare car using the native fallback loadout");
+            const auto& name = members[next]->name;
+            const int length = static_cast<int>(name.size()+1);
+            Array label{reinterpret_cast<std::uintptr_t>(name.c_str()),length,length};
+            callOn(actor,"SetPlayerName",label,sizeof(label));
+            std::uint32_t hidden = 0;
+            if (callOn(actor,"SetPreviewHidden",hidden,sizeof(hidden)) || callOn(actor,"SetPreviewHidden",hidden,1)) {
+                ownedPartyPreviewActors_.push_back(actor);
+                ++next;
+            }
+        }
+        if (next == members.size()) {
+            displayedPartyCars_ = std::move(ids);
+            if (!ownedPartyPreviewActors_.empty())
+                cvarManager->log("Overhaul social: displayed " + std::to_string(ownedPartyPreviewActors_.size()) +
+                    " party cars, " + std::to_string(themed) + " using pro presets");
+        }
+    }
+    void syncCareerPartyDisplay(const std::string& snapshot = {}) {
+        if (!partySceneDirty_ && !partySceneRetries_ && snapshot == lastPartySnapshot_) return;
+        lastPartySnapshot_ = snapshot;
+        const auto social = careerSocialRows(snapshot);
+        std::string key;
+        for (const auto& row : social)
+            if (row.friendRow && row.member) key += std::to_string(row.uid) + ':' + toUtf8(row.name) + '\n';
+        const auto presets = key.empty() ? PartyPresets{} : partyPresets(snapshot);
+        for (const auto& [code,preset] : presets) {
+            key += std::to_string(code) + ':' + std::to_string(preset.teamFinish) + ':' + std::to_string(preset.customFinish) + ':';
+            for (const auto& [id,paint] : preset.parts) key += std::to_string(id) + ':' + std::to_string(paint) + ',';
+        }
+        if (!partySceneDirty_ && !partySceneRetries_ && key == partyMembershipKey_) return;
+        const bool partyChanged = partySceneDirty_ || key != partyMembershipKey_;
+        partySceneDirty_ = false;
+        partyMembershipKey_ = key;
+        if (partyChanged) partySceneRetries_ = key.empty() ? 0u : 3u;
+        if (displayedParty_.empty() && displayedPartyCars_.empty() && ownedPartyPreviewActors_.empty() &&
+            key.empty()) return;
+        const auto stack = gameWrapper->GetMenuStack();
+        const auto anchor = stack ? stack.memory_address : mainMenu_;
+        const bool atRoot = offline() && stack && isCareerRoot(stack.GetTopMenu());
+        const auto party = nativeSocialSingleton(anchor,"Party","GFxData_Party_TA",L"TAGame.GFxData_Party_TA",false);
+        const auto store = objectProperty(objectProperty(anchor,"Shell"),"DataStore");
+        std::vector<std::uint64_t> ids;
+        std::vector<const SocialRow*> members;
+        for (const auto& row : social) {
+            if (!atRoot || !row.friendRow || !row.member || members.size() >= 2) continue;
+            ids.push_back(row.uid);
+            members.push_back(&row);
+        }
+        const auto scene = careerPartyMenuScene();
+        if (partyChanged || ids != displayedPartyCars_ || scene != careerPartyScene_) {
+            syncCareerPartyCars(scene,members,presets);
+        }
+        if (partySceneRetries_) --partySceneRetries_;
+        if (!atRoot || (scene && ids == displayedPartyCars_)) partySceneRetries_ = 0;
+        const auto table = findName("PartyMembers");
+        if (!isKind(store,"GFxDataStore_X") || table.index < 0) return;
+        if (store != careerPartyStore_) {
+            careerPartyStore_ = store;
+            displayedParty_.clear();
+        }
+        CountParams old{table,-1};
+        const auto nativeArray = inheritedProperty<Array>(classOf(party),"Members");
+        const auto native = nativeArray ? read<Array>(party + *nativeArray) : std::nullopt;
+        if ((native && native->count != 0) || !callOn(store,"GetRowCount",old,sizeof(old))) return;
+        if (old.value != 0 && old.value != static_cast<int>(displayedParty_.size())) return;
+        if (ids == displayedParty_ && old.value == static_cast<int>(ids.size())) return;
+        std::vector<std::wstring> wireIds;
+        for (const auto* member : members) {
+            auto& wire = friendPersonaIds_[member->uid];
+            if (wire.empty()) {
+                std::uintptr_t row{};
+                ensureCareerPersona(anchor,member->uid,member->name,&row);
+                wire = personaWireId(store,row);
+            }
+            if (wire.empty()) return logSocialStage(partyDisplayStatus_,"Career party: persona wire ID unavailable");
+            wireIds.push_back(wire);
+        }
+        CountParams updated{table,static_cast<int>(ids.size())};
+        if (!callOn(store,"SetRowCount",updated,sizeof(updated))) return;
+        const auto setText = [&](int row,const char* key,const std::wstring& value) {
+            const auto column = findName(key);
+            const int length = static_cast<int>(value.size() + 1);
+            StringParams args{table,row,column,0,{reinterpret_cast<std::uintptr_t>(value.c_str()),length,length}};
+            return column.index >= 0 && callOn(store,"SetStringValue",args,sizeof(args));
+        };
+        bool complete = true;
+        for (int i = 0; i < static_cast<int>(members.size()); ++i) {
+            complete = setText(i,"PersonaId",wireIds[i]) && setText(i,"PlayerName",members[i]->name) && complete;
+        }
+        if (!complete) {
+            updated.value = 0;
+            callOn(store,"SetRowCount",updated,sizeof(updated));
+            displayedParty_.clear();
+            return;
+        }
+        displayedParty_ = std::move(ids);
+        struct Dirty { Name table; int row; Name column; };
+        Dirty changed{table,-1,Name{0,0}};
+        callOn(store,"SetDirty",changed,sizeof(changed));
+        if (!displayedParty_.empty())
+            logSocialStage(partyDisplayStatus_,careerPartyScene_ ? "Career party: published member rows and found the menu car scene" :
+                "Career party: published member rows; menu car scene unavailable");
+    }
+    std::string partyDisplayStatus_;
+    std::string socialOptionStatus_;
+    std::optional<std::string> friendProjectionKey_, recentProjectionKey_;
+    std::optional<std::string> unavailableFriendsKey_, unavailableRecentKey_, friendProjectionRetryKey_;
+    ULONGLONG friendProjectionRetryAt_ = 0;
+    std::string socialProjectionStatus_;
+    std::vector<std::string> socialToasts_;
+    std::uint64_t nextSocialToast_ = 0;
+    bool syncingSocial_ = false;
     void initializeCareerCrateUi(std::uint32_t hash) {
         careerPreviewHash_ = hash;
         crateContentsLogged_ = 0;
         crateUiView_ = 0;
         cratePreviewHidden_ = false;
+        cratePreviewNeedsRearm_ = false;
         rarityPreviewDetached_ = false;
         crateRarityLogged_ = false;
         requestedPremiumSet_ = false;
@@ -1757,7 +3270,7 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
                 std::fill(item.begin(), item.end(), std::uint8_t{0});
                 const int offerId = firstCareerShopOfferId + offer.code;
                 const std::uint64_t endDate = offer.expires > now ? offer.expires :
-                    now + (i < featuredCount ? 48u : 24u) * 3600u;
+                    now + (i < featuredCount && featuredDays_!=1 ? 48u : 24u) * 3600u;
                 bool complete = true;
                 for (std::size_t n = 0; n < products.size(); ++n) {
                     const auto [productId, paint] = products[n];
@@ -1856,7 +3369,9 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         return result.ec == std::errc{} && result.ptr == end && number > 0 ? number : 0;
     }
 
+    int featuredDays_=0;
     void updateShop(const std::string& snapshot) {
+        featuredDays_=0;
         shopPack_.reset();
         shopOffers_.clear();
         shopTabs_.clear();
@@ -1906,6 +3421,8 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
                 std::getline(row, value, '\t');
                 data.container = value == "1";
                 if (std::getline(row, value, '\t')) data.stock = shopNumber(value);
+                if (!data.tab && std::getline(row,value,'\t'))
+                    featuredDays_=std::max(featuredDays_,std::clamp(shopNumber(value),0,2));
                 if (!contents.empty()) {
                     std::istringstream bundle(contents);
                     std::string item;
@@ -2251,6 +3768,35 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         nativeCreditButtons_ = ready;
     }
 
+    void syncShopClocks(){
+        if(!featuredDays_ || shopPreviewProduct_)return;
+        const auto stack=gameWrapper->GetMenuStack();
+        const auto top=stack?stack.GetTopMenu():"";
+        if(top!="ShopPrimeMenu" && top!="ShopPrimeMenuMovie")return;
+        std::uintptr_t movie=0;
+        auto screen=topScaleformScreen(stack.memory_address,&movie);
+        auto featured=gfxObject(screen,L"featuredShopView");
+        for(const auto path:{L"projectx.core.UIMenu",L"projectx.core::UIMenu"}){
+            if(featured)break;
+            const auto cls=gfxObject(movie,path,"GetVariableObject");
+            featured=gfxObject(gfxActionScriptObject(cls,L"getActiveMenu"),L"featuredShopView");
+        }
+        const auto list=gfxObject(featured,L"fsProductListView");
+        if(!list)return;
+        // FeaturedShopItemsListView refreshes both fields from UTC once a second.
+        // Leave the native hourglasses in place and stop only those two timers.
+        for(const bool daily:{false,true}){
+            const auto clock=gfxObject(list,daily?L"bottomTimeRemainingView":L"featuredTimeRemainingView");
+            const auto field=gfxObject(clock,L"tradeHoldCountTextfield");
+            if(!field)continue;
+            const auto end=daily?L"m_bottomItemsEndTime":L"m_featuredItemsEndTime";
+            if(!gfxString(list,end).empty())gfxSetString(list,end,L"");
+            const auto text=daily||featuredDays_==1?L"1 Day":L"2 Days";
+            if(gfxString(field,L"text")!=text)gfxSetString(field,L"text",text);
+            if(!gfxBool(clock,L"visible"))gfxSetBool(clock,L"visible",true);
+        }
+    }
+
     void drawShop(CanvasWrapper canvas) {
         if (shopToken_.empty()) return;
         auto menu = gameWrapper->GetMenuStack();
@@ -2404,9 +3950,7 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         }
     }
     void updateCareerCrateButton(const std::string& snapshot) {
-        if (!careerPreviewHash_ || revealSet_ || heldCrateReceipt_ || crateNoticeReceipt_) return;
-        if (cratePreviewHidden_) restoreCratePreviewControls();
-        if (cratePreviewHidden_) return;
+        if (!careerPreviewHash_ || revealSet_ || heldCrateReceipt_ || crateNoticeReceipt_ || crateAcknowledgment_) return;
         const auto stack = gameWrapper->GetMenuStack();
         if (!stack || !isCratePreviewMenu(stack.GetTopMenu())) return;
         const auto row = careerCrateRow(snapshot, careerPreviewHash_);
@@ -2414,6 +3958,10 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         const auto screen = topScaleformScreen(stack.memory_address, &uiMovie);
         const auto hash = gfxInt(screen, L"data").value_or(0);
         if (!hash || std::bit_cast<std::uint32_t>(hash) != careerPreviewHash_) return;
+        if (cratePreviewHidden_ || cratePreviewNeedsRearm_) {
+            if (!restoreCratePreviewControls()) return;
+            cratePreviewNeedsRearm_ = false;
+        }
         updateCrateCar();
         const auto contents = careerCrateControls(screen, uiMovie);
         if (contents) crateUiView_ = contents;
@@ -2507,7 +4055,7 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
     }
     void handleCareerOpen() {
         if (!careerButtonReady_ || revealSet_ || cratePreviewHidden_ || receiptGroup_ ||
-            heldCrateReceipt_ || crateNoticeReceipt_ ||
+            heldCrateReceipt_ || crateNoticeReceipt_ || crateAcknowledgment_ ||
             GetTickCount64() < crateRequestUntil_ || !offline()) return;
         const auto stack = gameWrapper->GetMenuStack();
         if (!stack || !isCratePreviewMenu(stack.GetTopMenu())) return;
@@ -2666,7 +4214,7 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         }
         visibleItems_[*hash] = {*id, *slot};
         styleCrateRarity(productView, *hash);
-        if (!offline()) return;
+        if (!offline() || (*slot == nativeGarageSlot_ && GetTickCount64() < nativeGarageUntil_)) return;
         if (const auto variant = paintedItems_.find(*hash); variant != paintedItems_.end()) {
             setMenuValue(productView, "bProductUnlocked", 1, true);
             setMenuValue(productView, "ProductQuantity", variant->second.item.quantity);
@@ -2812,6 +4360,7 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
             if (!loadoutSlots.IsNull() && loadoutSlots.Count() > 0) body = loadoutSlots.Get(0);
         }
         std::vector<std::pair<std::uint32_t, int>> hashes;
+        if(const auto chosen=careerBody())body=chosen;
         for (const auto& [id, item] : careerItems_) {
             if (!paintFilter.empty()) break;
             auto product = items.GetProduct(id);
@@ -2988,10 +4537,38 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         }
         return {};
     }
+    int careerBody() {
+        auto items=gameWrapper->GetItemsWrapper();
+        if (!items) return 0;
+        for(const auto& [id,item]:careerItems_)if(item.equipped){
+            auto product=items.GetProduct(id);
+            if(product && product.GetSlot() && product.GetSlot().GetSlotIndex()==0)return id;
+        }
+        for(const auto& [hash,v]:paintedItems_)if(v.slot==0 && v.item.equipped)return v.product;
+        return 0;
+    }
+    void applyCareerBody(std::vector<int>& ids,std::vector<ProductInstanceID>& instances,bool preview=false) {
+        if(ids.empty() || instances.size()<ids.size())return;
+        const int chosen=preview?ids.front():careerBody();
+        if(chosen<=0)return;
+        if(!preview){
+            ids[0]=chosen;
+            instances[0]={0,static_cast<unsigned long long>(chosen)};
+            for(const auto& [hash,v]:paintedItems_)if(v.slot==0 && v.item.equipped && v.product==chosen)
+                instances[0]=v.instance;
+        }
+        auto items=gameWrapper->GetItemsWrapper();
+        if(!items)return;
+        for(std::size_t i=1;i<ids.size();++i)if(ids[i]>0){
+            auto part=items.GetProduct(ids[i]);
+            auto required=part?part.GetRequiredProduct():ProductWrapper(0);
+            if(required && required.GetID()!=chosen){ids[i]=0;instances[i]={};}
+        }
+    }
     void chooseItem(std::uintptr_t garage, EquipParams* args) {
         if (!args || !testing_ || !offline()) return;
         const auto value = read<EquipParams>(reinterpret_cast<std::uintptr_t>(args));
-        if (!value || value->slot <= 0 || value->teamAction > 2) return;
+        if (!value || value->slot < 0 || value->teamAction > 2) return;
         refreshItems(garage);
         if (const auto variant = paintedItems_.find(value->hash); variant != paintedItems_.end()) {
             if (variant->second.slot != value->slot) return;
@@ -2999,6 +4576,7 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
             const auto end = snapshot.find('\t');
             if (end == std::string::npos) return;
             args->teamAction = 3;
+            nativeGarageSlot_ = -1;
             if (!variant->second.item.equipped)
                 sendRequest(snapshot.substr(0, end), "equip", variant->second.item.index);
             garage_ = garage;
@@ -3007,7 +4585,11 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
             return;
         }
         const auto product = resolveCareerProduct(value->hash, value->slot);
-        if (!product) return;
+        if (!product) {
+            clearCareerGarageSlot(garage, value->slot);
+            return;
+        }
+        nativeGarageSlot_ = -1;
         const auto snapshot = session();
         const auto current = purchasedItems(snapshot);
         const auto purchase = current.find(product->first);
@@ -3021,6 +4603,40 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         visibleItems_[value->hash] = {product->first, product->second};
         pendingUntil_ = GetTickCount64() + 4000;
         cvarManager->log("Overhaul native garage: selected career item " + std::to_string(product->first));
+    }
+    void clearCareerGarageSlot(std::uintptr_t garage, int slot) {
+        const auto snapshot = session();
+        const auto end = snapshot.find('\t');
+        if (end == std::string::npos) return;
+        for (const auto& [hash, variant] : paintedItems_) {
+            if (variant.slot == slot && variant.item.equipped) {
+                if (sendRequest(snapshot.substr(0,end), "unequip", variant.item.index)) {
+                    markNativeGarageSlot(garage,slot);
+                }
+                return;
+            }
+        }
+        auto items = gameWrapper->GetItemsWrapper();
+        if (!items) return;
+        for (const auto& [id, item] : careerItems_) {
+            if (!item.equipped) continue;
+            auto product = items.GetProduct(id);
+            if (!product) continue;
+            auto category = product.GetSlot();
+            if (!category || category.GetSlotIndex() != slot) continue;
+            if (sendRequest(snapshot.substr(0,end), "unequip", item.index)) markNativeGarageSlot(garage,slot);
+            return;
+        }
+    }
+    void markNativeGarageSlot(std::uintptr_t garage, int slot) {
+        garage_ = garage;
+        nativeGarageSlot_ = slot;
+        nativeGarageUntil_ = GetTickCount64() + 4000;
+        pendingHash_ = 0;
+        hoverActive_ = false;
+        lastPreviewActor_ = 0;
+        previewPending_ = true;
+        cvarManager->log("Overhaul garage: released career override for native slot " + std::to_string(slot));
     }
     void applyGarageSlot(std::uintptr_t garage, int slot, std::uint32_t hash) {
         const auto array = property(classOf(garage), "GarageProductSlots", 16);
@@ -3062,16 +4678,55 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         }
         return {-1, 0};
     }
-    void syncTrainingTitle(const std::string& snapshot) {
+    std::string lastMatchTitle_;
+    void syncLocalTitle(const std::string& snapshot, bool match) {
+        Name title{-1,0};
+        std::string id;
+        if (match) {
+            // Require a current career arm, not just an offline exhibition with a local car.
+            const auto token = snapshot.substr(0, snapshot.find('\t'));
+            bool armed = false;
+            for (const char* file : {"overhaul-ranked-arm.tsv","overhaul-series-arm.tsv"}) {
+                std::ifstream input(folder_ / file);
+                std::string key;
+                unsigned long pid{};
+                long long fixture{}, expires{};
+                if (std::getline(input,key,'\t') && key == token && (input >> pid >> fixture >> expires) &&
+                    pid == GetCurrentProcessId() && expires > static_cast<long long>(std::time(nullptr))*1000) {
+                    armed = true;
+                    break;
+                }
+            }
+            if (!armed) return;
+            std::ifstream lines(folder_ / "titles.txt");
+            std::string row;
+            while (std::getline(lines,row)) {
+                if (!row.starts_with("@you\t")) continue;
+                id = row.substr(5,row.find('\t',5)-5);
+                break;
+            }
+            if (!id.starts_with("S") || !id.ends_with("_SuperSonic_Legend") || id.size()>32) return;
+            title = findName(id.c_str());
+        } else title = configuredTitle(snapshot);
         auto car = gameWrapper->GetLocalCar();
         if (!car) return;
         auto pri = car.GetPRI();
         if (!pri || objectName(classOf(pri.memory_address)) != "PRI_TA") return;
-        auto title = configuredTitle(snapshot);
+
         const auto offset = property(classOf(pri.memory_address), "Title", 8);
         if (title.index >= 0 && offset) {
             const auto current = read<Name>(pri.memory_address + *offset);
             if (current && !same(*current, title)) callOn(pri.memory_address, "SetTitle", title, sizeof(title));
+            if (match && lastMatchTitle_ != id) {
+                const auto applied = read<Name>(pri.memory_address + *offset);
+                if (applied && same(*applied,title)) {
+                    lastMatchTitle_ = id;
+                    cvarManager->log("Overhaul match SSL: confirmed " + id);
+                }
+            }
+        } else if (match && lastMatchTitle_ != "missing:" + id) {
+            lastMatchTitle_ = "missing:" + id;
+            cvarManager->log("Overhaul match SSL: missing native title or PRI field " + id);
         }
     }
     std::set<int> crateProductPaints(ProductWrapper product) {
@@ -3264,8 +4919,11 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         const auto shell = objectProperty(anchor, "Shell");
         if (!shell) return;
         if (shell != menuShell_) {
+            rootEntriesDirty_ = partySceneDirty_ = true;
+            resetSocialMenuBindings();
             clearRows();
             clearItems();
+            fieldIndex_.clear();
             menuShell_ = shell;
             lastCaller_ = garage_ = previewActor_ = refreshedTitleCaller_ = 0;
             products_ = localPlayer_ = 0;
@@ -3368,6 +5026,7 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
             instances.push_back({0, static_cast<unsigned long long>(std::max(0, products[index]))});
         auto items = gameWrapper->GetItemsWrapper();
         if (!items) return;
+        applyCareerBody(products,instances);
         for (const auto& [id, item] : careerItems_) {
             if (!item.equipped) continue;
             auto product = items.GetProduct(id);
@@ -3474,6 +5133,7 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
             instances.push_back({0, static_cast<unsigned long long>(std::max(0, products[index]))});
         }
         auto cosmeticIds = products;
+        const auto nativeSlot = GetTickCount64() < nativeGarageUntil_ ? nativeGarageSlot_ : -1;
         const auto hoverSlot = hoverActive_ ? hoveredGarageSlot_ : -1;
         if (hoverSlot >= 0 && hoverSlot < static_cast<int>(products.size())) {
             const auto offset = inheritedProperty<PreviewLoadout>(classOf(actor), "Loadout");
@@ -3487,6 +5147,7 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         }
         auto items = gameWrapper->GetItemsWrapper();
         if (!items) return;
+        applyCareerBody(cosmeticIds,instances,hoverSlot==0 || nativeSlot==0);
         for (const auto& [id, item] : careerItems_) {
             if (!item.equipped) continue;
             auto product = items.GetProduct(id);
@@ -3494,7 +5155,7 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
             auto slot = product.GetSlot();
             if (!slot) continue;
             const auto index = slot.GetSlotIndex();
-            if (index <= 0 || index == hoverSlot || index >= static_cast<int>(products.size())) continue;
+            if (index < 0 || index == hoverSlot || index == nativeSlot || index >= static_cast<int>(products.size())) continue;
             auto required = product.GetRequiredProduct();
             if (required && required.GetID() != cosmeticIds.front()) continue;
             cosmeticIds[index] = id;
@@ -3507,7 +5168,7 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         bool usesPaintedItem = false;
         for (const auto& [hash, variant] : paintedItems_) {
             const auto index = variant.slot;
-            if (!variant.item.equipped || index < 0 || index == hoverSlot ||
+            if (!variant.item.equipped || index < 0 || index == hoverSlot || index == nativeSlot ||
                 index >= static_cast<int>(products.size())) continue;
             auto product = items.GetProduct(variant.product);
             if (!product) continue;
@@ -3586,7 +5247,8 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         const auto size = std::filesystem::file_size(path, error);
         if (error || size == 0 || size > 128 * 1024) return {};
         std::ifstream file(path, std::ios::binary);
-        std::string contents{std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
+        std::string contents(static_cast<std::size_t>(size),'\0');
+        if(!file.read(contents.data(),static_cast<std::streamsize>(size)) || file.peek()!=EOF)return {};
         const auto lineEnd = contents.find('\n');
         if (lineEnd == std::string::npos) return {};
         const auto header = contents.substr(0, lineEnd);
@@ -3764,6 +5426,10 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
             // A valid FName from the first shell stays valid across a map change.
             if (binding->index > 0 && canonicalId(name(*binding)) == canonicalId(label)) continue;
             *binding = findName(label);
+            if (binding->index < 0 && (binding == &color_ || binding == &glow_)) {
+                const auto nativeField = field(type,label);
+                *binding = read<Name>(nativeField + 0x48).value_or(Name{-1,0});
+            }
             if (binding->index < 0) {
                 waitForTitles((std::string("waiting for title column ") + label).c_str());
                 return;
@@ -4117,11 +5783,37 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         pendingReceiptEquipUntil_ = GetTickCount64() + 5000;
         cvarManager->log("Overhaul receipt: forwarded Equip Now to the active career preset");
     }
+    void deferShopDropAck(ShopDropOpening drop, int batch, bool all) {
+        drop.deadline = GetTickCount64() + 500;
+        recentShopDrop_ = drop;
+        const std::weak_ptr<int> life = life_;
+        gameWrapper->SetTimeout([this,life,drop,batch,all](GameWrapper*) {
+            if (life.expired() || !offline() || !session().starts_with(drop.owner + '\t') ||
+                (shopDropOpening_ && shopDropOpening_->number == drop.number)) return;
+            if (batch) sendRequest(drop.owner,"receipt-batch",all ? batch : drop.number,all ? "1" : "0");
+            else sendRequest(drop.owner,"receipt-number",drop.number);
+        }, .25f);
+    }
     void acknowledgeReceipt(std::uintptr_t menu, bool all) {
         if (!offline()) return;
         const auto snapshot = session();
         const auto tokenEnd = snapshot.find('\t');
+        if (shopDropOpening_ && menu == dropMenu_) {
+            const auto active = currentReceipt(menu,snapshot);
+            if (all || (active && active->number == shopDropOpening_->number)) return;
+        }
         const auto entry = nativeShopReceipts_.find(activeShopReceiptGroup(menu));
+        if (menu == dropMenu_) {
+            if (auto drop = shopDropFromPopup(snapshot)) {
+                const int batch = entry == nativeShopReceipts_.end() ? 0 : entry->second.receipt.batch;
+                deferShopDropAck(*drop,batch,all);
+                if (all) { nativeShopReceipts_.clear(); displayedShopBatch_ = 0; }
+                else if (entry != nativeShopReceipts_.end()) nativeShopReceipts_.erase(entry);
+                receiptGroup_ = 0;
+                lastReceiptAttempt_ = GetTickCount64() + 1600;
+                return;
+            }
+        }
         if (all && menu == dropMenu_ && displayedShopBatch_ &&
             (entry != nativeShopReceipts_.end() || !objectProperty(menu, "ActiveGroup"))) {
             if (tokenEnd != std::string::npos) {
@@ -4153,7 +5845,10 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
             receiptGroup_ = 0;
             return;
         }
-        if (receipt && receipt->number == receiptNumber_ && tokenEnd != std::string::npos &&
+        if (receipt && receipt->number == receiptNumber_ && heldCrateReceipt_ == receiptNumber_ &&
+            crateForReceipt(snapshot, *receipt) && tokenEnd != std::string::npos) {
+            queueCrateAcknowledgment(snapshot, receipt->number);
+        } else if (receipt && receipt->number == receiptNumber_ && tokenEnd != std::string::npos &&
             sendRequest(snapshot.substr(0, tokenEnd), "receipt", receipt->index)) {
             const auto number = receipt->number;
             const std::weak_ptr<int> life = life_;
@@ -4165,7 +5860,38 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         receiptGroup_ = 0;
         lastReceiptAttempt_ = GetTickCount64() + 1600;
     }
+    void queueCrateAcknowledgment(const std::string& snapshot, int number) {
+        const auto tokenEnd = snapshot.find('\t');
+        if (tokenEnd != std::string::npos && !crateAcknowledgment_) {
+            crateAcknowledgment_ = CrateAcknowledgment{snapshot.substr(0, tokenEnd), number};
+            careerButtonReady_ = false;
+        }
+    }
+
+    bool awaitCrateAcknowledgment(const std::string& snapshot) {
+        if (!crateAcknowledgment_) return false;
+        if (snapshot.empty()) return true;
+        auto& pending = *crateAcknowledgment_;
+        if (snapshot.starts_with(pending.owner + '\t')) {
+            const auto receipts = pendingReceipts(snapshot);
+            if (std::ranges::any_of(receipts, [&](const Receipt& receipt) {
+                return receipt.number == pending.number && crateForReceipt(snapshot, receipt);
+            })) {
+                const auto now = GetTickCount64();
+                if (now >= pending.retryAt && sendRequest(pending.owner, "receipt-crate", pending.number))
+                    pending.retryAt = now + 800;
+                return true;
+            }
+        }
+        if (heldCrateReceipt_ == pending.number) releaseCrateReward();
+        crateAcknowledgment_.reset();
+        crateRequestUntil_ = 0;
+        lastReceiptAttempt_ = 0;
+        return false;
+    }
+
     void releaseCrateReward() {
+        if (heldCrateReceipt_) cratePreviewNeedsRearm_ = true;
         heldCrateReceipt_ = heldCrateProduct_ = heldCratePaint_ = 0;
         if (revealSet_) finishCrateReveal();
         else {
@@ -4179,17 +5905,20 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
             nativeCrate_ = {};
         }
     }
-    void restoreCratePreviewControls(bool restoreVisibility = true) {
+    bool restoreCratePreviewControls(bool restoreVisibility = true) {
         auto stack = gameWrapper->GetMenuStack();
-        if (!stack || !isCratePreviewMenu(stack.GetTopMenu())) return;
+        if (!stack || !isCratePreviewMenu(stack.GetTopMenu())) return false;
         std::uintptr_t movie = 0;
         const auto screen = topScaleformScreen(stack.memory_address, &movie);
+        const auto hash = gfxInt(screen, L"data").value_or(0);
+        if (!hash || std::bit_cast<std::uint32_t>(hash) != careerPreviewHash_) return false;
         const auto contents = careerCrateControls(screen, movie);
         const auto preview = gfxObject(contents, L"parent");
         if (restoreVisibility) {
             setCratePreviewHidden(false);
             if (preview) {
                 crateOpenFocused_ = false;
+                previousCrateButtons_.reset();
                 gfxSetBool(gfxObject(contents, L"tileList"), L"focusable", true);
                 gfxSetBool(preview, L"visible", true);
                 gfxSetInt(preview, L"alpha", 1);
@@ -4197,14 +5926,16 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
                 gfxSetBool(preview, L"tabChildren", true);
             }
         }
-        if (!preview) return;
+        if (!preview) return false;
         const wchar_t state[] = L"state", normal[] = L"default";
         struct Setter { Array member, value; std::uint32_t context; };
         Setter value{{reinterpret_cast<std::uintptr_t>(state), 6, 6},
             {reinterpret_cast<std::uintptr_t>(normal), 8, 8}, 0};
-        callOn(preview, "SetString", value, offsetof(Setter, context) + 1) ||
+        const bool restored = callOn(preview, "SetString", value, offsetof(Setter, context) + 1) ||
             callOn(preview, "SetString", value, offsetof(Setter, context) + sizeof(value.context)) ||
             callOn(preview, "SetString", value, sizeof(value));
+        if (restored && restoreVisibility) gfxInvoke(preview, L"invalidateFocus", nullptr, 0);
+        return restored && (!restoreVisibility || !cratePreviewHidden_);
     }
     void completeNativeNoticePayload(std::uintptr_t owner, void* params) {
         if (!params || !crateNoticeReceipt_ || owner != nativeCrate_.projectionOwner ||
@@ -4370,9 +6101,7 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         const bool returned = isCratePreviewMenu(top) || top == "PremiumInventoryMenuMovie" ||
             top == "PremiumInventoryMenu" || top == "RootMenuMovie";
         if (crateNoticeSeen_ && !nativeNoticeOpen && returned) {
-            const auto tokenEnd = snapshot.find('\t');
-            if (tokenEnd == std::string::npos ||
-                !sendRequest(snapshot.substr(0, tokenEnd), "receipt", receipt.index)) return true;
+            queueCrateAcknowledgment(snapshot, receipt.number);
             crateNoticeReceipt_ = 0;
             crateNoticeSeen_ = false;
             nativeCrate_ = {};
@@ -4458,9 +6187,95 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         }
         cvarManager->log("Overhaul purchase: queued " + std::to_string(nativeShopReceipts_.size()) + " native shop receipts");
     }
+    std::optional<ShopDropOpening> shopDropFromPopup(const std::string& snapshot) {
+        if (!dropMenu_ || !objectProperty(dropMenu_, "ActiveGroup")) return {};
+        const auto end = snapshot.find('\t');
+        const auto receipt = currentReceipt(dropMenu_,snapshot);
+        if (end == std::string::npos || !receipt || crateForReceipt(snapshot,*receipt) ||
+            std::ranges::find(shopDropIds, receipt->product) == shopDropIds.end()) return {};
+        const auto entry = nativeShopReceipts_.find(activeShopReceiptGroup(dropMenu_));
+        const auto noticeHash = entry == nativeShopReceipts_.end()
+            ? isReceiptGroup(dropMenu_) && receiptNumber_ == receipt->number ? receiptHash_ : 0 : entry->second.hash;
+        const auto hash = containerHashes_.find(receipt->product);
+        const auto row = hash == containerHashes_.end() ? std::nullopt : careerCrateRow(snapshot, hash->second);
+        if (!row || !row->hasLoot || !noticeHash) return {};
+        return ShopDropOpening{receipt->number,receipt->product,hash->second,noticeHash,snapshot.substr(0,end),0,0};
+    }
+    void beginShopDropOpening(std::uintptr_t shell, void* params) {
+        if (!params || !offline() || shopDropOpening_) return;
+        const auto snapshot = session();
+        auto drop = shopDropFromPopup(snapshot);
+        const auto now = GetTickCount64();
+        if (!drop && recentShopDrop_ && now < recentShopDrop_->deadline &&
+            snapshot.starts_with(recentShopDrop_->owner + '\t')) drop = recentShopDrop_;
+        const auto submitted = read<std::uint32_t>(reinterpret_cast<std::uintptr_t>(params));
+        const auto fn = field(classOf(shell),"ExitToOpenContainer");
+        if (!drop || !submitted || (*submitted != drop->noticeHash && *submitted != drop->hash) ||
+            property(fn,"ContainerID",sizeof(*submitted)) != 0) return;
+        drop->deadline = now + 9000;
+        drop->previewRetryAt = now + 1500;
+        shopDropOpening_ = drop;
+        *static_cast<std::uint32_t*>(params) = drop->hash;
+        crateRequestUntil_ = 0;
+        cvarManager->log("Overhaul crate: opening the purchased drop from its native receipt");
+    }
+    bool updateShopDropOpening(const std::string& snapshot) {
+        if (!shopDropOpening_) return false;
+        auto& pending = *shopDropOpening_;
+        const auto now = GetTickCount64();
+        if (now >= pending.deadline || !snapshot.starts_with(pending.owner + '\t')) {
+            shopDropOpening_.reset();
+            return false;
+        }
+        const auto receipts = pendingReceipts(snapshot);
+        const auto purchase = std::ranges::find(receipts,pending.number,&Receipt::number);
+        if (purchase == receipts.end()) {
+            shopDropOpening_.reset();
+            lastReceiptAttempt_ = 0;
+            return false;
+        }
+        if (pending.sent) return true;
+        const auto stack = gameWrapper->GetMenuStack();
+        if (!stack || !isCratePreviewMenu(stack.GetTopMenu())) {
+            if (stack && pending.previewRetryAt && now >= pending.previewRetryAt &&
+                (!dropMenu_ || !objectProperty(dropMenu_, "ActiveGroup"))) {
+                pending.previewRetryAt = 0;
+                openCrateFromInventory(stack.memory_address,pending.hash);
+            }
+            return true;
+        }
+        const auto hash = gfxInt(topScaleformScreen(stack.memory_address), L"data").value_or(0);
+        if (std::bit_cast<std::uint32_t>(hash) != pending.hash) return true;
+        if (careerPreviewHash_ != pending.hash) initializeCareerCrateUi(pending.hash);
+        if (sendRequest(pending.owner,"open-purchased-drop",pending.number,std::to_string(pending.product))) {
+            pending.sent = true;
+            crateRequestUntil_ = now + 4000;
+            receiptGroup_ = 0;
+            nativeShopReceipts_.clear();
+            displayedShopBatch_ = 0;
+        }
+        return true;
+    }
+
     void showPurchaseReceipt() {
         if (!offline() || !mainMenu_ || profileOpen_ || garageMenuOpen_) return;
         const auto snapshot = session();
+        if (updateShopDropOpening(snapshot) || awaitCrateAcknowledgment(snapshot)) return;
+        if (!snapshot.empty() && receiptGroup_ && heldCrateReceipt_ && heldCrateReceipt_ == receiptNumber_ &&
+            isKind(dropMenu_, "GFxData_MultiItemDrops_TA") && objectProperty(dropMenu_, "ActiveGroup") != receiptGroup_) {
+            const auto stack = gameWrapper->GetMenuStack();
+            if (stack && isCratePreviewMenu(stack.GetTopMenu())) {
+                const auto receipts = pendingReceipts(snapshot);
+                const auto receipt = std::ranges::find(receipts, heldCrateReceipt_, &Receipt::number);
+                receiptGroup_ = 0;
+                if (receipt != receipts.end() && crateForReceipt(snapshot, *receipt)) {
+                    queueCrateAcknowledgment(snapshot, receipt->number);
+                    return;
+                }
+                releaseCrateReward();
+                crateRequestUntil_ = 0;
+            }
+        }
         if (pendingShopBatchAck_) {
             const auto receipts = pendingReceipts(snapshot);
             if (!snapshot.empty() && (!snapshot.starts_with(shopBatchAckOwner_ + '\t') ||
@@ -4600,13 +6415,38 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         const auto value = read<Name>(object + 0x48);
         return value ? name(*value) : "?";
     }
+    // Index class metadata, never mutable values or player instances.
+    struct FieldIndex {
+        std::uintptr_t head=0;
+        std::map<std::string,std::uintptr_t> fields;
+    };
+    std::map<std::uintptr_t,FieldIndex> fieldIndex_;
     std::uintptr_t field(std::uintptr_t owner, const std::string& wanted) {
-        auto current = read<std::uintptr_t>(owner + 0x88).value_or(0);
-        for (unsigned i = 0; current && i < 256; ++i) {
-            if (objectName(current) == wanted) return current;
-            current = read<std::uintptr_t>(current + 0x60).value_or(0);
+        if(!owner)return 0;
+        const auto head=read<std::uintptr_t>(owner+0x88).value_or(0);
+        if(!head)return 0;
+        if(fieldIndex_.size()>512)fieldIndex_.clear();
+        auto& index=fieldIndex_[owner];
+        if(index.head==head){
+            const auto found=index.fields.find(wanted);
+            if(found==index.fields.end())return 0;
+            if(objectName(found->second)==wanted)return found->second;
         }
-        return 0;
+        index.fields.clear();
+        index.head=0;
+        auto current=head;
+        unsigned i=0;
+        for(;current && i<256;++i){
+            const auto key=objectName(current);
+            if(key=="?")break;
+            index.fields.emplace(key,current);
+            const auto next=read<std::uintptr_t>(current+0x60);
+            if(!next)break;
+            current=*next;
+        }
+        if(!current || i==256)index.head=head;
+        const auto found=index.fields.find(wanted);
+        return found==index.fields.end()?0:found->second;
     }
     std::optional<int> property(std::uintptr_t owner, const char* key, int bytes) {
         const auto member = field(owner, key);
@@ -4660,18 +6500,37 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         gameWrapper->RegisterDrawable([this, life](CanvasWrapper canvas) {
             if (life.expired() || !testing_) return;
             drawShop(canvas);
+            readSocialContextClick();
             readShopPurchaseMouse();
             updateCareerCrateController();
             const auto now = GetTickCount64();
             if (now < nextPoll_) return;
             nextPoll_ = now + 400;
             const auto snapshot = session();
+            if(!offline())returnedFromMatch_=true;
+            else lastMatchTitle_.clear();
+            if (!snapshot.empty() && offline()){
+                rebindMenu();
+                if(std::exchange(returnedFromMatch_,false)){
+                    // A match can clear PersonaInfo without changing the shell or the roster.
+                    resetSocialMenuBindings();
+                    verifyFriendsAt_=now+2400;
+                    cvarManager->log("Overhaul social: refreshing career friends on menu return");
+                }
+            }
             if (snapshot.empty() || !offline()) clearZenPortrait();
+            syncProIdentity(snapshot);
             syncZenNotice(snapshot);
-            syncZenFriendProjection(snapshot);
+            syncCareerFriendRequests(snapshot);
+            syncCareerSocialProjection(snapshot);
+            syncCareerPortraits(snapshot);
+            syncCareerSocialNotices(snapshot);
+            syncSocialContextAction();
+            syncCareerPartyDisplay(snapshot);
             syncNativeCareerEntries(snapshot);
             if (!shopToken_.empty()) {
                 updateShop(snapshot);
+                syncShopClocks();
                 syncShopBalance();
                 hideNativeShopCredits();
                 syncShopPurchaseButton();
@@ -4681,6 +6540,7 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
                 if (menuShell_) {
                     clearRows();
                     clearItems();
+                    fieldIndex_.clear();
                     menuShell_ = lastCaller_ = garage_ = previewActor_ = refreshedTitleCaller_ = 0;
                     mainMenu_ = products_ = localPlayer_ = 0;
                     careerPreviewHash_ = 0;
@@ -4690,7 +6550,10 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
                 }
                 if (!snapshot.empty() && !gameWrapper->IsInOnlineGame() &&
                     (gameWrapper->IsInFreeplay() || gameWrapper->IsInCustomTraining())) {
-                    syncTrainingTitle(snapshot);
+                    syncLocalTitle(snapshot,false);
+                } else if (!snapshot.empty() && !gameWrapper->IsInOnlineGame() &&
+                           !gameWrapper->IsInReplay() && gameWrapper->GetGameEventAsServer()) {
+                    syncLocalTitle(snapshot,true);
                 }
                 return;
             }
@@ -4708,7 +6571,6 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
                 finishCratePreview(findFromMenu(stack ? stack.memory_address : 0, "LocalPlayer", "GFxData_LocalPlayer_TA"));
                 cvarManager->log("Overhaul preview probe: timed out waiting for the native return event");
             }
-            rebindMenu();
             if (!casesExported_ && now >= nextCaseExport_) {
                 nextCaseExport_ = now + 10000;
                 exportCases();
@@ -4847,6 +6709,7 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
                 const auto prior = read<Name>(address);
                 if (top) {
                     if (offline() && (!prior || !same(*prior, *top))) {
+                        rootEntriesDirty_ = partySceneDirty_ = true;
                         lastPreviewActor_ = 0;
                         hoverActive_ = false;
                         previewPending_ = true;
@@ -4888,6 +6751,7 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         for (const auto event : {enteredMenuEvent, mainShellEvent}) {
             gameWrapper->HookEventWithCallerPost<ActorWrapper>(event, [this](ActorWrapper menu, void*, std::string) {
                 mainMenu_ = menu.memory_address;
+                rootEntriesDirty_ = partySceneDirty_ = true;
                 if (const auto titles = findFromMenu(mainMenu_)) lastCaller_ = titles;
             });
         }
@@ -4939,6 +6803,8 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
                 }
                 if (caller.memory_address == revealSet_) revealDeadline_ = GetTickCount64();
             });
+        gameWrapper->HookEventWithCaller<ActorWrapper>(receiptOpenEvent,
+            [this](ActorWrapper caller, void* params, std::string) { beginShopDropOpening(caller.memory_address,params); });
         gameWrapper->HookEventWithCaller<ActorWrapper>(dropEquipEvent,
             [this](ActorWrapper caller, void* params, std::string) { equipReceipt(caller.memory_address, params); });
         gameWrapper->HookEventWithCallerPost<ActorWrapper>(dropCanEquipEvent,
@@ -5034,36 +6900,69 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         for (const auto* event : {acceptFriendNoticeEvent, rejectFriendNoticeEvent, acceptFriendRowEvent, rejectFriendRowEvent}) {
             gameWrapper->HookEventWithCaller<ActorWrapper>(event,
                 [this](ActorWrapper caller, void* params, const std::string& invoked) {
+                    const bool row = invoked == acceptFriendRowEvent || invoked == rejectFriendRowEvent;
+                    const bool accept = invoked == acceptFriendNoticeEvent || invoked == acceptFriendRowEvent;
+                    if (resolveCareerFriendNotice(caller.memory_address,params,row,accept)) return;
                     if (!zenNotification_ || !offline()) return;
                     const auto snapshot = session();
                     const auto request = zenRequestRow(snapshot);
                     if (!request || !snapshot.starts_with(zenNoticeOwner_ + '\t') ||
                         zenNoticeKey_ != zenNoticeOwner_ + ':' + std::to_string(request->revision)) return;
-                    const bool row = invoked == acceptFriendRowEvent || invoked == rejectFriendRowEvent;
                     const bool ours = row ? objectProperty(caller.memory_address, "ProxyObject") == zenNotification_ :
                         caller.memory_address == nativeNotificationPanel() && params &&
                         *static_cast<const int*>(params) == zenNotificationId_ && isZenNoticeInNativePanel();
-                    if (ours) resolveZenRequest(invoked == acceptFriendNoticeEvent || invoked == acceptFriendRowEvent);
+                    if (ours) resolveZenRequest(accept);
                 });
         }
-        gameWrapper->HookEventWithCallerPost<ActorWrapper>(friendsListShownEvent,
-            [this](ActorWrapper caller, void*, const std::string&) {
+        for (const auto* event : {inviteFriendEvent, inviteFriendPinEvent}) {
+            gameWrapper->HookEventWithCaller<ActorWrapper>(event,
+                [this, life](ActorWrapper caller, void* params, const std::string&) {
+                    if (!life.expired()) requestRecentFriend(caller.memory_address, params);
+                });
+        }
+        gameWrapper->HookEventWithCaller<ActorWrapper>(careerPartyEligibilityEvent,
+            [this, life](ActorWrapper caller, void* params, const std::string&) {
+                if (!life.expired() && isKind(caller.memory_address,"GFxData_Party_TA")) rememberCareerPartyTarget(params);
+            });
+        for (const auto* event : {friendsListShownEvent, recentPlayersEvent}) {
+            gameWrapper->HookEventWithCallerPost<ActorWrapper>(event,
+            [this, life](ActorWrapper caller, void*, const std::string& eventName) {
+                if (life.expired() || syncingSocial_) return;
+                socialPanelActive_ = true;
                 const auto friends = caller.memory_address;
-                const std::weak_ptr<int> life = life_;
-                gameWrapper->SetTimeout([this, life, friends](GameWrapper*) {
+                const bool recentTab = eventName == recentPlayersEvent;
+                gameWrapper->SetTimeout([this, life, friends, recentTab](GameWrapper*) {
                     if (life.expired() || !offline() || !isKind(friends, "GFxData_Friends_TA")) return;
                     const auto snapshot = session();
-                    const bool existingProjection = zenProjectedFriends_ == friends;
-                    syncZenFriendProjection(snapshot, friends);
-                    if (existingProjection && zenProjectedFriends_ == friends)
-                        refreshNativeFriends(friends);
+                    syncCareerSocialProjection(snapshot, friends, recentTab, true);
+                    if (!recentTab) syncCareerPortraits(snapshot,friends);
+                    if (recentTab && recentProjectionKey_ && std::any_of(projectedSocialRows_.begin(),projectedSocialRows_.end(),
+                        [](const SocialRow& row) { return !row.friendRow; })) {
+                        int empty = 0;
+                        syncingSocial_ = true;
+                        callOn(friends,"DownloadRecentPlayersComplete",empty,0);
+                        syncingSocial_ = false;
+                    }
                     syncZenNotice(snapshot);
                 }, 0.01f);
+            });
+        }
+        gameWrapper->HookEventWithCallerPost<ActorWrapper>(platformFriendsReadEvent,
+            [this, life](ActorWrapper caller, void* params, const std::string&) {
+                if (!life.expired()) stabilizeCareerFriendOrder(caller.memory_address,params);
+            });
+        gameWrapper->HookEventWithCaller<ActorWrapper>(recentPlayersComplete,
+            [this, life](ActorWrapper caller, void*, const std::string&) {
+                if (!life.expired() && offline()) syncCareerSocialProjection(session(), caller.memory_address, true);
+            });
+        gameWrapper->HookEventWithCallerPost<ActorWrapper>(recentPlayersUpdated,
+            [this, life](ActorWrapper caller, void*, const std::string&) {
+                if (!life.expired() && offline()) syncCareerSocialProjection(session(), caller.memory_address, true);
             });
         gameWrapper->HookEventWithCaller<ActorWrapper>(crateButtonEvent,
             [this, life](ActorWrapper, void* params, std::string) {
                 if (life.expired() || (!careerButtonReady_ && !shopPreviewProduct_ && !nativeShopEntry_ &&
-                    !nativeCreditButtons_ && !friendControlsReady_)) return;
+                    !nativeCreditButtons_ && !friendControlsReady_ && projectedSocialRows_.empty())) return;
                 const auto button = read<Name>(reinterpret_cast<std::uintptr_t>(params));
                 if (!button) return;
                 const auto id = canonicalId(name(*button));
@@ -5150,11 +7049,17 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         }, "Tests career titles in the offline native selector. Pass off to disable.", PERMISSION_ALL);
     }
     void onUnload() override {
+        syncProIdentity({});
         testing_ = false;
         clearZenPortrait();
-        clearZenFriendProjection();
+        clearCareerPortraits();
+        clearCareerSocialProjection();
+        syncCareerPartyDisplay();
         gameWrapper->UnhookEventPost(friendsListShownEvent);
+        gameWrapper->UnhookEventPost(platformFriendsReadEvent);
+        gameWrapper->UnhookEvent(careerPartyEligibilityEvent);
         clearZenNotice();
+        syncCareerFriendRequests({});
         for (const auto* event : {acceptFriendNoticeEvent, rejectFriendNoticeEvent, acceptFriendRowEvent, rejectFriendRowEvent})
             gameWrapper->UnhookEvent(event);
         clearShopQuantityControls();
@@ -5212,6 +7117,7 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
         gameWrapper->UnhookEventPost(createRowEvent);
         gameWrapper->UnhookEvent(dropSeenEvent);
         gameWrapper->UnhookEvent(allDropsSeenEvent);
+        gameWrapper->UnhookEvent(receiptOpenEvent);
         gameWrapper->UnhookEvent(dropEquipEvent);
         gameWrapper->UnhookEventPost(dropCanEquipEvent);
         gameWrapper->UnhookEventPost(dropCanEquipProductEvent);
@@ -5228,4 +7134,4 @@ class NativeTitleLayout final : public BakkesMod::Plugin::BakkesModPlugin {
     }
 };
 
-BAKKESMOD_PLUGIN(NativeTitleLayout, "Overhaul Native Career Inventory", "0.9.0", 0)
+BAKKESMOD_PLUGIN(NativeTitleLayout, "Overhaul Native Career Inventory", "0.9.1", 0)

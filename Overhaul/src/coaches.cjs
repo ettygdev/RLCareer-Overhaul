@@ -79,6 +79,14 @@ function installCoaches(engine, catalog) {
         } else occupied.set(id, team);
       }
     }
+    // Migrate only the old untouched M8 default, never a transfer or a custom hire.
+    if(updateDefaults && profiles.has('ferra') && !occupied.has('ferra') && !own(players,'ferra')){
+      const club=occupied.get('snaski');
+      if(club && defaults.get(normalize(club.name))==='ferra' && !movedClubs.has(club.id)){
+        staff.clubs[club.id]='ferra';
+        occupied.delete('snaski');occupied.set('ferra',club);dirty.add(state);
+      }
+    }
     for (const team of state.teams) {
       if (!team || team.national) continue;
       if (!own(staff.clubs, team.id) || (updateDefaults && !staff.clubs[team.id] && !movedClubs.has(team.id))) {
@@ -95,6 +103,17 @@ function installCoaches(engine, catalog) {
       dirty.add(state);
     }
     syncPlayerAvailability(state,staff);
+    if(state.mode==='player' && engine.COACHES){
+      const team=state.freeAgency||state.sacked?null:state.teams.find(t=>t.id===state.userTeamId && !t.national);
+      const coach=team?.rlcMentalCoach;
+      if(coach){
+        const tier='rlcClub_'+coach.id+'_'+coach.training+'_'+coach.composure;
+        const xp=1+Math.round(coach.training+coach.composure/10)/100;
+        // The native XP functions read COACHES directly, not the agency view.
+        engine.COACHES[tier]={name:coach.name,title:'Head coach',xp,price:0,blurb:team.name};
+        if(state.coach?.tier!==tier)state.coach={tier,since:state.currentDate};
+      }else state.coach=null;
+    }
     indexed.set(state, staff);
     return staff;
   }
@@ -174,6 +193,25 @@ function installCoaches(engine, catalog) {
     syncPlayerAvailability(state,staff);
   }
 
+  if(engine.hireCoach){
+    const hirePersonal=engine.hireCoach;
+    engine.hireCoach=function(state,...args){
+      if(state?.mode==='player')return {ok:false,error:'The club appoints your coach.'};
+      return hirePersonal.call(this,state,...args);
+    };
+  }
+  // 0.12.54 overwrote the native manager name. Retain the contract and trust.
+  if(typeof engine.careerChatView==='function'){
+    const view=engine.careerChatView;
+    engine.careerChatView=function(state,...args){
+      const team=state?.mode==='player'&&state.teams?.find(t=>t.id===state.userTeamId);
+      if(team?.manager && team.rlcMentalCoach?.name===team.manager.name && team.manager.name){
+        team.manager.name=team.name+' · Manager';
+      }
+      return view.call(this,state,...args);
+    };
+  }
+
   for (const name of ['migrateState', 'generateLeague', 'startNextSeason', 'advance', 'bestFreeAgent']) {
     const original = engine[name];
     if (typeof original !== 'function') continue;
@@ -235,6 +273,7 @@ function installCoaches(engine, catalog) {
   const originalNote = engine.setDayNote;
   const api = { ensure, coachFor, needsSave: state => dirty.delete(state) };
   engine.setDayNote = Object.assign(function (state, day, text) {
+    if(day==='rlc-coaches/v1' && state.mode==='player' && /^(hire:|release)/.test(text))return {ok:false,error:'The club appoints your coach.'};
     if (day !== 'rlc-coaches/v1') return originalNote.apply(this, arguments);
     const staff = ensure(state);
     if (text === 'sync') return { ok: !!staff && dirty.delete(state) };

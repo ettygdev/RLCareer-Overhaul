@@ -173,7 +173,7 @@
     ],
     [
       "Gentle Mates",
-      "snaski"
+      "ferra"
     ],
     [
       "Geekay Esports",
@@ -1360,9 +1360,9 @@
     {
       "id": "ferra",
       "name": "Ferra",
-      "club": null,
+      "club": "Gentle Mates",
       "region": "eu",
-      "status": "former",
+      "status": "assigned",
       "realName": "Victor Francal",
       "nation": "France",
       "since": 2022,
@@ -1370,8 +1370,7 @@
       "training": 10,
       "mental": 86,
       "fee": 5000,
-      "url": "https://liquipedia.net/rocketleague/Ferra",
-      "legacyOnly": true
+      "url": "https://liquipedia.net/rocketleague/Ferra"
     },
     {
       "id": "filouteries",
@@ -3245,9 +3244,9 @@
     {
       "id": "snaski",
       "name": "Snaski",
-      "club": "Gentle Mates",
+      "club": null,
       "region": "eu",
-      "status": "assigned",
+      "status": "active",
       "realName": "Nicolai Vistesen Andersen",
       "nation": "Denmark",
       "since": 2019,
@@ -3817,5 +3816,5 @@
       "nation": "Saudi Arabia"
     }
   ],
-  "assignmentVersion": 2
+  "assignmentVersion": 3
 }

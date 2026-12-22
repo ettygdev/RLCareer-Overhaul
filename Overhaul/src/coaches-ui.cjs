@@ -1,6 +1,7 @@
 'use strict';
 
-function installCoachesUi(catalog,audience,archiveKey) {
+function installCoachesUi(catalog,audience,archiveKey,makeIndex) {
+  const archived=makeIndex?makeIndex(archiveKey):rows=>rows;
   if (typeof BIG_LISTS === 'undefined' || !BIG_LISTS.search || BIG_LISTS['rlc-coaches']) return;
   const profiles = () => [...catalog.profiles,...(staff()?.customProfiles || [])];
   const key = 'rlc-coaches/v1';
@@ -37,6 +38,8 @@ function installCoachesUi(catalog,audience,archiveKey) {
     return '<span class="chat-face rlc-staff-face ' + type + (src ? ' has-photo' : '') + '"><span>' + initial + '</span>' +
       (src ? '<img src="' + esc(src) + '" alt="" onerror="this.remove()">' : '') + '</span>';
   }
+
+  window.rlcStaffFace=id=>get(id)?photo(get(id),'large'):'';
 
   function outside(profile) {
     return profile.external && !staff()?.moves?.some(move => move.id === profile.id);
@@ -218,7 +221,7 @@ function installCoachesUi(catalog,audience,archiveKey) {
   }
   if (typeof xAccountOf === 'function') {
     const nativeAccount=xAccountOf, nativeAvatar=xAvatarHtml, nativeWall=xProfileWall;
-    const nativeResults=xSearchResults, nativeFollows=xFollows, nativeFollow=xFollowBtnHtml;
+    const nativeFollows=xFollows, nativeFollow=xFollowBtnHtml;
     const nativePost=postHtml, nativePostKey=xKeyOfPost, nativeHasFace=xHasFace;
     const coachId = accountKey => typeof accountKey === 'string' && accountKey.startsWith(socialPrefix)
       ? accountKey.slice(socialPrefix.length) : '';
@@ -241,8 +244,8 @@ function installCoachesUi(catalog,audience,archiveKey) {
       const tag=used.has(alias) && full && !used.has(full) ? full : alias;
       const followers=audience(profile,team) + ((staff()?.followed || []).includes(profile.id)?1:0);
       const displayedWall=S?.social?.profileWall;
-      const loadedPosts=displayedWall?.key===archiveKey(profile.id) ? displayedWall.posts :
-        (S?.social?.wall || []).filter(post=>post.rlcCoachId===profile.id);
+      const loadedPosts=displayedWall?.key===socialKey(profile)||displayedWall?.key===archiveKey(profile.id)?displayedWall.posts:
+        (S.social?.wall||[]).filter(p=>p.rlcCoachId===profile.id);
       return { kind:'coach', id:profile.id, key:socialKey(profile), name:profile.name,
         handle:tag, clubId:employer?.id ?? null, club:namedClub || team?.name || '', sub:namedClub,
         bio, followers, posts:loadedPosts?.length || 0, verified:followers>=50000 };
@@ -255,9 +258,35 @@ function installCoachesUi(catalog,audience,archiveKey) {
       const profile=person?.kind==='coach' && get(person.id);
       return profile ? photo(profile,classes) : nativeAvatar.call(this,person,classes,...args);
     };
+    function profileRows(key,remote){
+      const id=coachId(key),seen=new Set(),rows=[];
+      const belongs=p=>id?String(p.rlcCoachId??(p.kind==='coach'?p.authorId:''))===id:
+        p.kind==='creator'&&'k'+p.authorId===key;
+      for(const source of [S.social?.wall,S.social?.posts,remote?.posts,C()?.social?.posts,archived(C()?.social?.archive,key)]){
+        if(!Array.isArray(source))continue;
+        for(const p of source)if(p&&belongs(p)&&!seen.has(p.id)){seen.add(p.id);rows.push(p)}
+      }
+      return rows.sort((a,b)=>String(b.date||'').localeCompare(String(a.date||''))||b.id-a.id);
+    }
     xProfileWall=function (accountKey,...args) {
       const id=coachId(accountKey);
-      return nativeWall.call(this,id?archiveKey(id):accountKey,...args);
+      if(!id&&!/^k\d+$/.test(accountKey))return nativeWall.call(this,accountKey,...args);
+      if(S.social?.profileWall?.rlcMerged&&S.social.profileWall.key===accountKey)return S.social.profileWall;
+      const key=id?archiveKey(id):accountKey;
+      const wall=nativeWall.call(this,key,...args);
+      return {...wall,key:accountKey,rlcMerged:true,posts:profileRows(accountKey,wall)};
+    };
+    window.rlcBindStaffProfiles=()=>{
+      if(typeof xProfileHtml!=='function'||xProfileHtml.rlcStaffWall)return;
+      const original=xProfileHtml;
+      xProfileHtml=Object.assign(function(key,...args){
+        if(!S?.social||!coachId(key)&&!/^k\d+$/.test(key))return original.call(this,key,...args);
+        const view=xProfileWall(key),originalSocial=S.social;
+        // The extra media and highlights tabs read profileWall directly.
+        S.social={...originalSocial,profileWall:view};
+        try{return original.call(this,key,...args)}
+        finally{S.social=originalSocial}
+      },{rlcStaffWall:true});
     };
     xKeyOfPost=function (post,...args) {
       return post.rlcCoachId ? socialPrefix+post.rlcCoachId : nativePostKey.call(this,post,...args);
@@ -293,16 +322,37 @@ function installCoachesUi(catalog,audience,archiveKey) {
       const html=nativeFollow.call(this,accountKey,...args);
       return coachId(accountKey) ? html.replace('data-action="x-follow"','data-rlc-staff="follow"') : html;
     };
-    xSearchResults=function (...args) {
-      const base=nativeResults.apply(this,args);
-      const needle=xQuery.trim().toLocaleLowerCase().replace(/^@/,'');
-      if (!needle || !staff()) return base;
-      const used=usedHandles();
-      const matches=validProfiles().map(profile=>account(profile,used)).filter(person=>
-        [person.name,person.handle,person.club].some(value=>value?.toLocaleLowerCase().includes(needle)));
-      return [...base,...matches].sort((a,b)=>Number(b.handle===needle)-Number(a.handle===needle) ||
-        (b.followers || 0)-(a.followers || 0)).slice(0,40);
+    if(typeof xHomeHtml==='function'){
+      const home=xHomeHtml;
+      xHomeHtml=function(...args){
+        const html=home.apply(this,args);
+        const coach=current()||get(club()?.rlcMentalCoach?.id);
+        if(!coach||typeof xFeedTab!=='undefined'&&xFeedTab==='following')return html;
+        const creator=(S.social?.wall||[]).find(p=>p.kind==='creator'&&p.authorId!=null);
+        const link=(key,label)=>'<button type="button" class="xs-follow ghost sm" data-action="x-profile" data-key="'+esc(key)+'">'+esc(label)+'</button>';
+        return '<div style="display:flex;gap:8px;align-items:center;padding:10px;flex-wrap:wrap">'+
+          link(socialKey(coach),'Coach · '+coach.name)+(creator?link('k'+creator.authorId,t('Creator','Créateur')+' · '+creator.name):'')+'</div>'+html;
+      };
+    }
+    // The local social extension installs its own search after the staff UI.
+    window.rlcBindCoachSearch=()=>{
+      if(xSearchResults.rlcCoaches)return;
+      const baseSearch=xSearchResults;
+      xSearchResults=Object.assign(function(...args){
+        const base=baseSearch.apply(this,args);
+        const needle=clean(xQuery.trim().replace(/^@/,''));
+        if(!needle||!C())return base;
+        const used=usedHandles();
+        const matches=validProfiles().filter(p=>{
+          const employer=occupied(p.id);
+          return [p.name,p.realName,p.id,employer?.name,p.club].some(v=>clean(v).includes(needle));
+        }).map(p=>account(p,used));
+        const score=p=>Number(clean(p.handle)===needle||clean(p.name)===needle)*2+Number(p.kind==='coach'&&p.clubId===C().userTeamId);
+        return [...new Map([...matches,...base].map(p=>[p.key,p])).values()]
+          .sort((a,b)=>score(b)-score(a)||(b.followers||0)-(a.followers||0)).slice(0,40);
+      },{rlcCoaches:true});
     };
+    window.rlcBindCoachSearch();
   }
 
   function captureFields(event) {
@@ -373,9 +423,9 @@ function installCoachesUi(catalog,audience,archiveKey) {
       if (result?.ok && result.career) {
         S = { ...S, ...result };
         feedback = action === 'hire' ? t('Coach signed.', 'Coach engagé.') : t('Coach released.', 'Coach libéré.');
-      } else feedback = result?.error || t('Transfer unavailable.', 'Transfert indisponible.');
+      } else feedback = result?.error || 'Transfer unavailable.';
     } catch {
-      feedback = t('Transfer unavailable.', 'Transfert indisponible.');
+      feedback = 'Transfer unavailable.';
     } finally {
       busy = false;
       if (S?.saveId === saveId) render();

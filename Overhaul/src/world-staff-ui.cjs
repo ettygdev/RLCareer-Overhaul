@@ -24,17 +24,6 @@ function installWorldStaffUi() {
       '</span><input type="number" min="0" max="100" step="1" data-rlc-w-composure="'+esc(ref)+'" value="'+
       value+'" placeholder="'+esc(tr('Auto','Auto'))+'"></label>';
   }
-  const nativePanel = wTeamPanelHtml;
-  wTeamPanelHtml = function (...args) {
-    const html = nativePanel.apply(this,args);
-    if (!wEd || !wTeam) return html;
-    const refs = wRoster(wTeam);
-    return edit(html,root=>{
-      [...root.querySelectorAll('.wed-squad > .wed-man')].forEach((row,i)=>{
-        if (refs[i]) row.querySelector('[data-action="w-slot"]')?.insertAdjacentHTML('beforebegin',composureField(refs[i],true));
-      });
-    });
-  };
   const nativePlayer = wPlayerFormHtml;
   wPlayerFormHtml = function (...args) {
     const html = nativePlayer.apply(this,args);

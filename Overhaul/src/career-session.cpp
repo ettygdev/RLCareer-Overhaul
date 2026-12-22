@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstring>
 #include <cwchar>
+#include <ctime>
 #include <map>
 #include <optional>
 #include <string_view>
@@ -23,6 +24,8 @@ constexpr auto menuChange = "Function TAGame.GFxData_MainMenu_TA.HandleTopMenuCh
 constexpr auto titleSelected = "Function TAGame.GFxData_PlayerTitles_TA.UpdateSelectedTitle";
 constexpr auto buttonTriggered = "Function TAGame.GFxData_MenuStack_TA.ButtonTriggered";
 constexpr auto gameMapLoaded = "Function ProjectX.EngineShare_X.EventPostLoadMap";
+constexpr auto gameMapLoading = "Function ProjectX.EngineShare_X.EventPreLoadMap";
+constexpr auto mainMenuEntered = "Function TAGame.GFxData_MainMenu_TA.OnEnteredMainMenu";
 constexpr auto shellMovieStart = "Function ProjectX.GFxShell_X.StartMovie";
 constexpr auto movieStart = "Function ProjectX.GFxMoviePlayer_X.Start";
 constexpr auto movieClose = "Function ProjectX.GFxMoviePlayer_X.OnClose";
@@ -31,7 +34,7 @@ constexpr std::array menuEvents{
     "Function ProjectX.GFxMoviePlayer_X.OnClose",
     "Function ProjectX.GFxDataRow_X.FlashEventVoid",
     "Function ProjectX.GFxDataRow_X.FlashEventString",
-    "Function TAGame.GFxData_MainMenu_TA.OnEnteredMainMenu",
+    mainMenuEntered,
     "Function TAGame.GFxData_PlayerTitles_TA.SetPlayerTitle",
     "Function TAGame.GFxData_PlayerTitles_TA.UpdatePlayerTitles",
     "Function TAGame.GFxData_PartyMemberProfile_TA.SetPlayerTitle",
@@ -81,7 +84,13 @@ public:
         });
         for (const char* event : menuEvents) {
             gameWrapper->HookEventPost(event, [this, life](std::string name) {
-                if (!life.expired() && tracing()) trace(name, "");
+                if (life.expired()) return;
+                if (name == mainMenuEntered && available()) {
+                    nextRead_ = 0;
+                    refresh();
+                    signalMenuReady();
+                }
+                if (tracing()) trace(name, "");
             });
         }
         gameWrapper->HookEventWithCallerPost<ActorWrapper>(menuChange,
@@ -90,6 +99,11 @@ public:
                 int top{};
                 std::memcpy(&top, static_cast<const unsigned char*>(params) + 8, sizeof(top));
                 const auto label = top >= 0 ? gameWrapper->GetFNameByIndex(top) : "";
+                if (isRootMenu(label) && available()) {
+                    nextRead_ = 0;
+                    refresh();
+                    signalMenuReady();
+                }
                 const bool inventory = label == "PremiumInventoryMenuMovie" || label == "PremiumInventoryMenu";
                 if (inventoryMenu_ && !inventory && expanded_ && tab_ == caseTab) toggleGarage();
                 inventoryMenu_ = inventory;
@@ -145,11 +159,13 @@ public:
             [this, life](ActorWrapper caller, void*, std::string) {
                 if (!life.expired()) {
                     traceMovieLoader("GFxMoviePlayer.Start", caller.memory_address);
+                    prepareCareerRecentLabel(caller.memory_address);
                 }
             });
         gameWrapper->HookEventWithCallerPost<ActorWrapper>(movieStart,
             [this, life](ActorWrapper caller, void* params, std::string) {
                 if (life.expired()) return;
+                restoreCareerRecentLabel(caller.memory_address);
                 restoreMovie(caller.memory_address, params);
                 if (tracing()) trace(movieStart, "");
             });
@@ -157,6 +173,9 @@ public:
             if (!life.expired()) {
                 menuLoaderInspected_ = false;
             }
+        });
+        gameWrapper->HookEvent(gameMapLoading, [this, life](std::string) {
+            if (!life.expired()) focusForTravel();
         });
         gameWrapper->HookEventWithCallerPost<ActorWrapper>(movieClose,
             [this, life](ActorWrapper caller, void*, std::string) {
@@ -185,6 +204,7 @@ public:
     }
 
     void onUnload() override {
+        restoreCareerRecentLabel(socialMovie_);
         finishMovieSwap(false);
         restoreTrainingLook();
         restorePreview();
@@ -326,6 +346,46 @@ private:
     std::uintptr_t movieAsset(std::uintptr_t movie) {
         const auto info = property(movie, "MovieInfo", 8);
         return info ? readMemory<std::uintptr_t>(movie + *info).value_or(0) : 0;
+    }
+    // Both the renderer and the click handler use the same AVM2 string constant.
+    // Redirect its localisation key and preserve the original string-pool lengths.
+    void prepareCareerRecentLabel(std::uintptr_t movie) {
+        if (socialMovie_ || !ownsMenuSession()) return;
+        const auto asset = movieAsset(movie);
+        if (unrealName(asset) != "UIShell") return;
+        const auto fieldOffset = property(asset,"RawData",16);
+        if (!fieldOffset) return;
+        const auto address = asset + *fieldOffset;
+        const auto current = readMemory<UnrealArray>(address);
+        if (!current || current->length != 1424624 || current->capacity < current->length) return;
+        constexpr std::string_view key = "CareerAddFriend", label = "Add as Friend     ";
+        constexpr std::string_view originalKey = "AddFriendByEpic", originalLabel = "Add As Epic Friend";
+        static_assert(key.size() == originalKey.size() && label.size() == originalLabel.size());
+        std::vector<unsigned char> bytes(current->length);
+        if (!ReadProcessMemory(GetCurrentProcess(),current->data,bytes.data(),bytes.size(),nullptr) ||
+            root_menu::fingerprint(bytes) != 7593420563861910969ull) return;
+        constexpr auto keyOffset = 390652, labelOffset = 390668;
+        if (!std::equal(originalKey.begin(),originalKey.end(),bytes.begin()+keyOffset) ||
+            !std::equal(originalLabel.begin(),originalLabel.end(),bytes.begin()+labelOffset)) return;
+        if (!socialPatchedBytes_) {
+            std::copy(key.begin(),key.end(),bytes.begin()+keyOffset);
+            std::copy(label.begin(),label.end(),bytes.begin()+labelOffset);
+            auto* storage = VirtualAlloc(nullptr,bytes.size(),MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE);
+            if (!storage) return;
+            std::memcpy(storage,bytes.data(),bytes.size());
+            socialPatchedBytes_ = static_cast<const unsigned char*>(storage);
+        }
+        socialMovie_ = movie;
+        socialRaw_ = address;
+        socialOriginal_ = *current;
+        *reinterpret_cast<UnrealArray*>(address) = {socialPatchedBytes_,current->length,current->length};
+        cvarManager->log("Overhaul social: loaded Add as Friend in the verified UIShell");
+    }
+    void restoreCareerRecentLabel(std::uintptr_t movie) {
+        if (!socialMovie_ || movie != socialMovie_) return;
+        const auto current = readMemory<UnrealArray>(socialRaw_);
+        if (current && current->data == socialPatchedBytes_) *reinterpret_cast<UnrealArray*>(socialRaw_) = socialOriginal_;
+        socialMovie_ = socialRaw_ = 0;
     }
     void traceMovieLoader(const char* stage, std::uintptr_t movie) {
         if (gameWrapper->IsInOnlineGame()) return;
@@ -473,6 +533,51 @@ private:
         send("hub", 0);
     }
 
+    static bool isRootMenu(const std::string& top) {
+        return top == "RootMenuMovie" || top == "RootMenu" || top == "MainMenu" ||
+            top == "MainMenuMovie" || top == "MainMenuRoot" || top == "Main";
+    }
+
+    void signalMenuReady() {
+        if (!sessionOwned_ || token_.empty() || readyToken_ == token_) return;
+        const auto temp = folder_ / "overhaul-ready-menu.tmp";
+        const auto path = folder_ / "overhaul-ready-menu.tsv";
+        std::ofstream output(temp, std::ios::trunc);
+        output << token_ << '\t' << GetCurrentProcessId() << '\n';
+        output.close();
+        if (output && MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            readyToken_ = token_;
+            cvarManager->log("Overhaul career session: confirmed the native main menu");
+        }
+    }
+
+    void focusForTravel() {
+        const auto marker = folder_ / "overhaul-focus-travel.tsv";
+        std::ifstream input(marker);
+        std::string line;
+        if (!std::getline(input, line)) return;
+        input.close();
+        const auto fields = splitRow(line);
+        const auto pid = GetCurrentProcessId();
+        if (fields.size() != 3 || fields[1] != std::to_string(pid)) return;
+        nextRead_ = 0;
+        refresh();
+        if (!sessionOwned_ || token_ != fields[0]) return;
+        std::error_code error;
+        if (!std::filesystem::remove(marker, error) ||
+            std::strtoll(fields[2].c_str(), nullptr, 10) < static_cast<long long>(std::time(nullptr))*1000) return;
+        HWND window = nullptr;
+        EnumWindows([](HWND candidate, LPARAM value) -> BOOL {
+            DWORD owner{};
+            GetWindowThreadProcessId(candidate, &owner);
+            if (owner != GetCurrentProcessId() || !IsWindowVisible(candidate) || GetWindow(candidate, GW_OWNER)) return TRUE;
+            *reinterpret_cast<HWND*>(value) = candidate;
+            return FALSE;
+        }, reinterpret_cast<LPARAM>(&window));
+        if (window && IsIconic(window)) ShowWindow(window, SW_RESTORE);
+        if ((!window || !SetForegroundWindow(window)) && hubPid_) send("focus-travel", 0);
+    }
+
     void draw(CanvasWrapper canvas) {
         const bool sessionMenu = available();
         auto legacy = cvarManager->getCvar("rlc_legacy_switch_ready");
@@ -504,6 +609,9 @@ private:
             return;
         }
         refresh();
+        const auto menu = gameWrapper->GetMenuStack();
+        const bool rootMenu = menu && isRootMenu(menu.GetTopMenu());
+        if (rootMenu) signalMenuReady();
         inspectCurrentMenuLoader();
         DWORD foreground = 0;
         const HWND window = GetForegroundWindow();
@@ -543,10 +651,6 @@ private:
         };
         const float right = screen.X / scale - 30;
         if (!sessionOwned_) return;
-        auto menu = gameWrapper->GetMenuStack();
-        const auto top = menu ? menu.GetTopMenu() : "";
-        const bool rootMenu = top == "RootMenuMovie" || top == "MainMenu" || top == "MainMenuMovie" ||
-            top == "MainMenuRoot" || top == "Main";
         XINPUT_STATE controller{};
         const bool back = focused && XInputGetState(0, &controller) == ERROR_SUCCESS &&
             (controller.Gamepad.wButtons & XINPUT_GAMEPAD_BACK);
@@ -726,6 +830,7 @@ private:
     }
 
     std::filesystem::path folder_;
+    std::string readyToken_;
     std::shared_ptr<int> life_;
     std::string token_, message_, pendingContainer_;
     std::vector<GarageRow> rows_;
@@ -738,6 +843,9 @@ private:
     bool keyWas_ = false, mouseWas_ = false, expanded_ = false;
     bool backWas_ = false, switchKeyWas_ = false, inventoryMenu_ = false, sessionOwned_ = false;
     std::uintptr_t rawMovie_ = 0, pendingMovie_ = 0, nativeMovie_ = 0;
+    std::uintptr_t socialRaw_ = 0, socialMovie_ = 0;
+    const unsigned char* socialPatchedBytes_ = nullptr;
+    UnrealArray socialOriginal_{};
     UnrealArray originalMovie_{};
     const unsigned char* patchedMovie_ = nullptr;
     const root_menu::Patch* activePatch_ = nullptr;

@@ -19,7 +19,43 @@ function coachArchiveKey(id) {
   return 'k0'+[...id].map(c=>String(c.charCodeAt(0)).padStart(3,'0')).join('');
 }
 
-function installCoachSocial(engine, catalog, audience, archiveKey) {
+// Ephemeral per-realm index. Archive order, live post objects and saves stay untouched.
+function staffArchiveIndex(archiveKey) {
+  const cache=new WeakMap();
+  return function archived(rows,key){
+    if(!Array.isArray(rows))return [];
+    let item=cache.get(rows);
+    // New posts are prepended and the Hub can trim the tail at constant length.
+    // Also detect edits/replacements in the middle, including author corrections.
+    if(item && item.refs.length===rows.length){
+      let i=0;
+      for(;i<rows.length;i++){
+        const p=rows[i];
+        if(p!==item.refs[i] || p?.kind!==item.kinds[i] || p?.authorId!==item.authors[i] ||
+           p?.rlcCoachId!==item.coaches[i])break;
+      }
+      if(i===rows.length)return item.groups.get(key)||[];
+    }
+    item={refs:rows.slice(),kinds:[],authors:[],coaches:[],groups:new Map()};
+    for(const p of rows){
+      item.kinds.push(p?.kind);item.authors.push(p?.authorId);item.coaches.push(p?.rlcCoachId);
+      if(!p)continue;
+      const add=k=>{
+        let list=item.groups.get(k);
+        if(!list)item.groups.set(k,list=[]);
+        list.push(p);
+      };
+      if(p.kind==='creator')add('k'+p.authorId);
+      const id=p.rlcCoachId??(p.kind==='coach'?p.authorId:null);
+      if(id!=null){add('rlcCoach:'+id);if(p.rlcCoachId)add(archiveKey(String(id)))}
+    }
+    cache.set(rows,item);
+    return item.groups.get(key)||[];
+  };
+}
+
+function installCoachSocial(engine, catalog, audience, archiveKey, makeIndex=staffArchiveIndex) {
+  const archived=makeIndex(archiveKey);
   if (!engine?.socialTimeline || engine.socialTimeline.rlcCoachSocial) return;
   const profiles = new Map(catalog.profiles.map(profile=>[profile.id,profile]));
   const day = date => Date.parse(date) / 86400000;
@@ -37,6 +73,11 @@ function installCoachSocial(engine, catalog, audience, archiveKey) {
     training: [
       ['Good session with {club} today. We found a few things to take into the next series.','Bonne séance avec {club} aujourd’hui. On a trouvé quelques pistes pour la prochaine série.'],
       ['Productive day with {club}. The group has a clear focus for the next block.','Journée productive avec {club}. Le groupe sait sur quoi se concentrer pour la suite.']
+    ],
+    outlook: [
+      ['At {club}, I want us to call the second touch earlier. What do you look for before diving in?', 'Chez {club}, je veux qu’on annonce plus tôt la deuxième touche. Vous regardez quoi avant de vous engager ?'],
+      ['My priority at {club} is our recovery after losing the ball. Who should cover the middle?', 'Ma priorité chez {club}, c’est le repli après la perte de balle. Qui doit couvrir le centre ?'],
+      ['One detail for {club} this week: leaving the corner boost for the last player back.', 'Un détail pour {club} cette semaine : laisser le boost du coin au dernier joueur qui revient.']
     ],
     hire: [
       ['Happy to be joining {club}. Looking forward to getting to work with the team.','Content de rejoindre {club}. J’ai hâte de commencer à travailler avec l’équipe.'],
@@ -85,8 +126,13 @@ function installCoachSocial(engine, catalog, audience, archiveKey) {
   }
   const timeline=engine.socialTimeline;
   engine.socialTimeline=Object.assign(function(state,key,...args) {
+    if(/^k[1-9]\d*$/.test(key)||key==='k0'){
+      const rows=[...(state.social?.posts||[]),...archived(state.social?.archive,key)].filter(p=>p.kind==='creator'&&'k'+p.authorId===key);
+      if(rows.length)return rows;
+    }
+    if(/^p\d+$/.test(key))return timeline.call(this,state,key,...args).filter(p=>p.kind!=='creator'&&!p.rlcCoachId);
     if (!/^k0\d+$/.test(key)) return timeline.call(this,state,key,...args);
-    return [...(state.social?.posts || []),...(state.social?.archive || [])].filter(post=>
+    return [...(state.social?.posts || []),...archived(state.social?.archive,key)].filter(post=>
       post.rlcCoachId && archiveKey(post.rlcCoachId)===key);
   },timeline,{rlcCoachSocial:true});
   for (const name of ['applyUserResult','advance','runTraining','setDayNote']) {
@@ -104,6 +150,25 @@ function installCoachSocial(engine, catalog, audience, archiveKey) {
         played.sort((a,b)=>Number(b.homeId===state.userTeamId || b.awayId===state.userTeamId)-
           Number(a.homeId===state.userTeamId || a.awayId===state.userTeamId) || String(b.date).localeCompare(String(a.date)));
         if (played.length) seriesPost(state,played[0]);
+        if(state.mode==='player'&&Array.isArray(state.social?.posts)&&Number.isSafeInteger(state.nextId)){
+          const club=engine.teamById(state,state.userTeamId);
+          const date=day(state.currentDate);
+          const recent=p=>date-day(p.date)<3;
+          if(club&&!state.social.posts.some(p=>p.rlcCoachId===club.rlcMentalCoach?.id&&p.rlcCoachId&&recent(p)))
+            publish(state,club,'outlook',{},'outlook:'+state.currentDate);
+          const authors=engine.creatorList?.()||[];
+          if(authors.length&&Number.isInteger(date)&&!state.social.posts.some(p=>p.kind==='creator'&&recent(p))){
+            const creator=authors[Math.abs(date)%authors.length];
+            const fr=state.social.yDmLang==='fr'||state.social.yLanguage==='fr';
+            const name=club?.name||'RLCS';
+            const topics=fr?['Quel joueur de '+name+' mérite une analyse de replay ?','Je prépare une vidéo sur les rotations. Quel match de '+name+' revoir ?','Votre pronostic pour la prochaine série de '+name+' ?']:
+              ['Which '+name+' player deserves a replay breakdown?','Planning a video about rotations. Which '+name+' match should I review?','Predictions for the next '+name+' series?'];
+            state.social.posts.unshift({id:state.nextId++,date:state.currentDate,kind:'creator',authorId:creator.id,
+              name:creator.name,handle:creator.handle,followers:creator.followers,verified:creator.followers>=50000,
+              text:topics[Math.abs(Math.floor(date/3))%topics.length],likes:0,replies:0,reposts:0,views:0});
+            if(state.social.posts.length>220)(state.social.archive??=[]).unshift(...state.social.posts.splice(220));
+          }
+        }
       } else if (result?.ok) {
         const team=engine.teamById(state,state.userTeamId);
         if (name==='runTraining' || (args[0]==='rlc-composure/v1' && /^train:/.test(args[1]))) {
@@ -117,4 +182,4 @@ function installCoachSocial(engine, catalog, audience, archiveKey) {
   }
 }
 
-module.exports={coachAudience,coachArchiveKey,installCoachSocial};
+module.exports={staffArchiveIndex,coachAudience,coachArchiveKey,installCoachSocial};

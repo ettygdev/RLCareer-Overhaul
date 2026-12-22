@@ -30,7 +30,7 @@ struct Panel {
         box(x - 1, y - 1, w + 2, h + 2, {77, 95, 109, 255});
         const Color start = tinted ? Color{22, 43, 60, 255} : Color{28, 38, 50, 255};
         const Color end{8, 11, 17, 255};
-        constexpr int steps = 40;
+        constexpr int steps = 16;
         for (int i = 0; i < steps; ++i) {
             Color current{};
             for (unsigned j = 0; j < current.size(); ++j)

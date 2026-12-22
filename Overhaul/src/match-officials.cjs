@@ -51,7 +51,7 @@ function matchOfficialsRules() {
   }
   function benefit(value,coach,composure,random) {
     const quality=fit(1+((value-75)*.009+(coach-70)*.008+(composure-70)*.004),.43,1.55);
-    return random<.01*quality?7 : random<.06*quality?4 : random<.36*quality?2 : 0;
+    return random<.01*quality?2 : random<.06*quality?1.5 : random<.36*quality?.5 : 0;
   }
   function technicalOutcome(random) {
     return random < 1/3 ? 'resume' : random < 2/3 ? 'kickoff' : 'restart';
@@ -60,13 +60,32 @@ function matchOfficialsRules() {
   return {network,arena,timeoutChance,benefit,roll,fit,technicalOutcome,technicalChance};
 }
 
-function installMatchOfficials(engine, talk, createRules, io) {
+function installMatchOfficials(engine, talk, createRules, io, simModel) {
   if (!engine?.setDayNote || !engine.sideLineup) return null;
   if (engine.setDayNote.rlcOfficials) return engine.setDayNote.rlcOfficials;
   const rules=createRules();
+  if (typeof simModel?.rates === 'function') {
+    const nativeRates=simModel.rates;
+    simModel.rates=function (...args) {
+      const rates=nativeRates.apply(this,args);
+      const total=rates.home+rates.away;
+      if (!Number.isFinite(total) || total<=0 || !Number.isFinite(rates.share)) return rates;
+      // Apply the same pre-roll curve to every series, including background fixtures.
+      // Keep close matches intact and soften only the tails of the scoring distribution.
+      const soften=value=>Math.min(.5,Math.max(-.5,value-.5));
+      const compress=value=>{
+        const delta=soften(value);
+        return .5+delta-Math.sign(delta)*Math.max(0,Math.abs(delta)-.18)*.42;
+      };
+      const share=compress(rates.home/total);
+      const expected=total<=4.8?total:4.8+1.1*(total-4.8)/(total-3.7);
+      return {...rates,home:expected*share,away:expected*(1-share),share:compress(rates.share)};
+    };
+  }
   const matchPaths=new WeakMap();
   const tokenSession=process.env.RLC_INVENTORY_LAUNCH_TOKEN || String(process.pid);
-  const team=(state,id)=>engine.teamById(state,id);
+  let batch;
+  const team=(state,id)=>batch?.state===state && batch.teams.has(id)?batch.teams.get(id):engine.teamById(state,id);
   const gameIndex=fixture=>fixture.games?.length || 0;
   const timeoutState=fixture=>fixture.rlcTimeouts ||= {};
   let liveBreak;
@@ -104,7 +123,7 @@ function installMatchOfficials(engine, talk, createRules, io) {
     }
   }
   function incident(state,fixture,game) {
-    if (rules.arena(state,fixture).lan) return null;
+    if (state.rlcTechPauses===false || rules.arena(state,fixture).lan) return null;
     const affected=[fixture.homeId,fixture.awayId].filter(id=>
       rules.roll(localSeed(state,fixture,game,'network:'+id))<
         rules.technicalChance(clubPlan(state,team(state,id)).reliability));
@@ -130,7 +149,7 @@ function installMatchOfficials(engine, talk, createRules, io) {
       const club=team(state,id);
       if (!club) return [];
       if (id===managed && manual) return [{id,source:'player'}];
-      if (!club.rlcMentalCoach && id===managed) return [];
+      if (!club.rlcMentalCoach && id===managed && !engine.isPlayerCareer?.(state)) return [];
       const chance=rules.timeoutChance(games,id===fixture.homeId,fixture.bestOf || 5);
       if (rules.roll(localSeed(state,fixture,games.length,'timeout-call:'+id))>=chance) return [];
       return [{id,source:id===managed?'proposal':'ai'}];
@@ -160,6 +179,10 @@ function installMatchOfficials(engine, talk, createRules, io) {
 
   const note=engine.setDayNote;
   engine.setDayNote=Object.assign(function(state,key,text) {
+    if(key==='rlc-tech/v1'&&state&&['on','off'].includes(text)){
+      state.rlcTechPauses=text==='on';
+      return {ok:true};
+    }
     if (key!=='rlc-wifi/v1') return note.apply(this,arguments);
     if (!/^[0-3]$/.test(text) || !state || state.pendingMatch!=null || engine.isPlayerCareer?.(state))
       return {ok:false,error:'This subscription cannot be changed right now.'};
@@ -182,13 +205,15 @@ function installMatchOfficials(engine, talk, createRules, io) {
     const original=engine[method];
     if (!original) continue;
     engine[method]=Object.assign(function(state,...args) {
-      const old=simState, prior=state?.currentDate;
+      const old=simState, prior=state?.currentDate, previous=batch;
+      if (state && state!==old && ['advance','processDueFixtures','settleToday','progressEvents'].includes(method))
+        batch={state,players:new Map(),teams:new Map((state.teams||[]).map(t=>[t.id,t]))};
       simState=state;
       try {
         const result=original.call(this,state,...args);
         if ((method==='advance' || method==='startNextSeason') && !old) monthlyBilling(state,prior);
         return result;
-      } finally { simState=old; }
+      } finally { simState=old; batch=previous; }
     },original);
   }
   if (talk?.boostFor) {
@@ -202,7 +227,9 @@ function installMatchOfficials(engine, talk, createRules, io) {
         rec[game]=pause||null;
         choose(simState,fixture,null,false).forEach(call=>commit(simState,fixture,call));
       }
-      const player=engine.playerById(simState,pid);
+      const cache=batch?.state===simState?batch.players:null;
+      if (cache && !cache.size) for (const p of simState.players||[]) cache.set(p.id,p);
+      const player=cache?.get(pid) ?? engine.playerById(simState,pid);
       if (!player) return original;
       const affected=rec[game]?.teamId===player.teamId ? 1 : 0;
       const values=player.rlcAttributes?.values;
@@ -211,7 +238,7 @@ function installMatchOfficials(engine, talk, createRules, io) {
       const attributes=Number.isFinite(specialization) ? Math.max(-2,Math.min(2,specialization*.45)) : 0;
       const gear=engine.rlcEquipmentImpact?.(team(simState,player.teamId),player) || 0;
       const form=engine.rlcSimulationFatigue?.(simState,pid) || 0;
-      return (Number(original)||0)+bonus(fixture,player.teamId)-affected+gear+form+attributes;
+      return (Number(original)||0)+bonus(fixture,player.teamId)-affected*.5+gear+Math.max(-2,Math.min(2,form))+attributes;
     },native);
   }
   const originalBoost=engine.talkBoostFor;
@@ -220,7 +247,8 @@ function installMatchOfficials(engine, talk, createRules, io) {
     const context=matchPaths.get(fixture);
     if (!context) return result;
     const side=[fixture.homeId,fixture.awayId].find(id=>team(context.state,id)?.playerIds?.includes(pid));
-    return (Number(result)||0)+bonus(fixture,side);
+    const timeout=bonus(fixture,side);
+    return timeout ? Math.max(-2,Math.min(2,Number(result)||0))*.5+timeout : result;
   },originalBoost);
   const nativeDifficulty=engine.difficultyOf;
   if (nativeDifficulty) engine.difficultyOf=Object.assign(function(state,...args) {
@@ -278,7 +306,7 @@ function installMatchOfficials(engine, talk, createRules, io) {
     while (!abort() && Date.now()<until && readChoice(dir,token,'skip')?.choice!=='skip') await wait(100);
     if (abort()) return;
     const next=tokenSession+'-'+fixture.id+'-'+gameIndex(fixture);
-    const released=Date.now(), deadline=released+45000;
+    const released=Date.now(), deadline=released+15000;
     io.write(dir,'inventory-officials-break.txt',[token,'loading',deadline,released].join(' ')+'\n'+names+'\n'+next);
     return {next,released,deadline};
   }
@@ -294,8 +322,12 @@ function installMatchOfficials(engine, talk, createRules, io) {
           await new Promise(resolve=>setTimeout(resolve,100));
         }
       }
-      if (liveBreak?.token===token) io.write(dir,'inventory-officials-break.txt','');
-    } catch {}
+    } finally {
+      if (liveBreak?.token===token) {
+        liveBreak=undefined;
+        try { io.write(dir,'inventory-officials-break.txt',''); } catch {}
+      }
+    }
   }
   const result=engine.applyUserResult;
   if (result) engine.applyUserResult=Object.assign(function(state,fixture,report,...args) {
@@ -309,13 +341,13 @@ function installMatchOfficials(engine, talk, createRules, io) {
     const manual=takePauseMenuRequest(context,fixture,before+1);
     if (outcome?.seriesOver) return outcome;
     const request=readChoice(context.dir,token,'request');
-    const managed=engine.isPlayerCareer?.(state) ? null : state.userTeamId;
-    const calls=choose(state,fixture,managed,manual || request?.choice==='call');
+    const managed=state.userTeamId;
+    const calls=choose(state,fixture,managed,!engine.isPlayerCareer?.(state) && (manual || request?.choice==='call'));
     if (!calls.length) return outcome;
     const pending={fixtureId:String(fixture.id),game:gameIndex(fixture),token};
     liveBreak=pending;
     pending.wait=showBreak(context,state,fixture,calls,token).catch(()=>{}).then(loading=>{
-      void clearBreak(context,state,fixture,token,loading);
+      if (liveBreak===pending) void clearBreak(context,state,fixture,token,loading).catch(()=>{});
     });
     return outcome;
   },result);

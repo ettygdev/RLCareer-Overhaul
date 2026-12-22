@@ -200,9 +200,13 @@ blue_left.is_bot = True
 blue_right.player_id, blue_left.player_id = 4, 6
 kickoff.match_info = O(frame_num=11, match_phase=MatchPhase.Kickoff)
 kickoff.balls = [O(physics=O(location=vec(0, 0, 93)))]
-support = BotStyle().apply(kickoff, 0, ControllerState(throttle=1, boost=True))
-assert support.throttle > 0 and not support.boost and not support.jump
-assert BotStyle().apply(kickoff, 2, ControllerState(throttle=1, boost=True)).throttle == 1
+style = BotStyle()
+fake = ControllerState()
+assert style.apply(kickoff, 0, fake) is fake
+kickoff.match_info.match_phase = MatchPhase.Active
+kickoff.match_info.frame_num += 36
+native_run = ControllerState(throttle=1, boost=True)
+assert style.apply(kickoff, 0, native_run) is native_run
 
 car = player(0, 500, 20)
 car.air_state = AirState.OnGround
@@ -547,6 +551,25 @@ ball.velocity = vec(150, 1470, 10)
 assert receiver_policy.aerial_pass_controls(packet, 2, ball, 33) is None and receiver_policy.pass_play is None
 assert sender_policy.aerial_pass_controls(packet, 0, ball, 33) is None and sender_policy.pass_play is None
 print("Both bots select the same pass, leave cover free and hand off on reception.")
+# A doubles pass leads an airborne human receiver and leaves their controls alone.
+passer.physics.location = vec(0, 2050, 445)
+passer.air_state = AirState.InAir
+passer.physics.velocity = vec(0, 690, 0)
+passer.latest_touch.game_seconds = 4.3
+ball.location = vec(0, 2240, 450)
+ball.velocity = vec(0, 640, 0)
+packet.match_info.seconds_elapsed = 4.5
+receiver.is_bot = False
+receiver.physics.location = vec(280, 3050, 420)
+receiver.physics.velocity = vec(400, 580, 80)
+packet.players = [passer, receiver]
+human_pass = aerial_pass_plan(packet, ball, passer.team)
+assert human_pass and human_pass.receiver == 1
+assert human_pass.target[0] > receiver.physics.location.x and human_pass.target[2] > 420
+assert BotStyle().aerial_pass_controls(packet, 0, ball, 90, allow_redirect=False) is not None
+receiver.physics.velocity = vec(400, -580, 80)
+assert aerial_pass_plan(packet, ball, passer.team) is None
+
 
 from rlc_advanced_moves import ball_path, ceiling_opening, ceiling_time
 car = player(0, 0, 1360)

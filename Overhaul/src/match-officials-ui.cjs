@@ -52,9 +52,9 @@ function installMatchOfficialsUi(createRules) {
       const result=await window.hub.setDayNote({day:'rlc-wifi/v1',text:control.dataset.rlcWifi});
       if (S.saveId!==id) return;
       if (result?.ok && result.career) {S={...S,...result};error='';}
-      else error=result?.error || t('Plan unavailable.','Forfait indisponible.');
+      else error=result?.error || 'Plan unavailable.';
     } catch {
-      if (S.saveId===id) error=t('Could not save.','Enregistrement impossible.');
+      if (S.saveId===id) error='Could not save.';
     } finally {
       busy=false;
       if (S.saveId===id) render();

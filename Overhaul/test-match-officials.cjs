@@ -32,7 +32,7 @@ assert.equal(rules.timeoutChance(losses,true,5),.30);
 assert.ok(rules.timeoutChance(losses,true,7)<.30);
 assert.equal(rules.timeoutChance([...losses,{homeGoals:0,awayGoals:10}],true,7),1);
 assert.equal(rules.timeoutChance(losses,false,5),0);
-assert.deepEqual([.005,.04,.20,.50].map(roll=>rules.benefit(75,70,70,roll)),[7,4,2,0]);
+assert.deepEqual([.005,.04,.20,.50].map(roll=>rules.benefit(75,70,70,roll)),[2,1.5,.5,0]);
 
 const talk={boostFor:()=>0};
 const files=new Map();
@@ -52,9 +52,14 @@ const engine={
     return {seriesOver:false};
   }
 };
+const model={rates:(home,away)=>({home,away,share:home/(home+away)})};
 const api=installMatchOfficials(engine,talk,matchOfficialsRules,{
   read:(_dir,name)=>files.get(name),write:(_dir,name,value)=>files.set(name,value),remove:(_dir,name)=>files.delete(name)
-});
+},model);
+assert.deepEqual(model.rates(2,2),{home:2,away:2,share:.5});
+const heavy=model.rates(10,1);
+assert.ok(heavy.home>heavy.away && heavy.home+heavy.away<6);
+assert.ok(Math.abs(heavy.home-model.rates(1,10).away)<1e-8);
 assert.equal(engine.setDayNote(state,'rlc-wifi/v1','3').ok,true);
 assert.equal(engine.facilityBoard(state).rlcWifi.reliability,99.3);
 engine.advance(state);
@@ -62,11 +67,16 @@ assert.equal(state.teams[0].budget,4250);
 assert.equal(state.ledger.at(-1).amount,-750);
 engine.advance(state);
 assert.equal(state.teams[0].budget,4250);
+assert.equal(engine.setDayNote(state,'rlc-tech/v1','off').ok,true);
+assert.equal(state.rlcTechPauses,false);
 fixture.games=[...losses,{homeGoals:0,awayGoals:10}];
 engine.simulateNextGame(state,fixture);
 assert.equal(fixture.rlcTimeouts[1].game,3);
 assert.equal(fixture.rlcTimeouts[1].source,'ai');
 assert.ok(Object.hasOwn(fixture.rlcSimOfficials,3));
+assert.equal(fixture.rlcSimOfficials[3],null);
+assert.equal(engine.setDayNote(state,'rlc-tech/v1','on').ok,true);
+assert.equal(state.rlcTechPauses,true);
 const first=fixture.rlcTimeouts[1];
 engine.simulateNextGame(state,fixture);
 assert.equal(fixture.rlcTimeouts[1],first);
@@ -119,9 +129,12 @@ assert.equal(engine.setDayNote(state,'rlc-wifi/v1','1').ok,false);
     assert.equal(files.get('inventory-officials-break.txt'),'');
     files.delete('inventory-officials-skip.txt');
     files.delete('inventory-officials-ready.txt');
-    for (const decline of [true,false]) {
+    assert.equal(api.skipScoreboard(7,2),false);
+    for (const playerCareer of [false,true]) for (const decline of [true,false]) {
+      engine.isPlayerCareer=()=>playerCareer;
       fixture.games=[losses[0]];
       fixture.rlcTimeouts={};
+      if (playerCareer) files.set('talk/timeout.json',JSON.stringify({matchId:fixture.id}));
       if (decline) files.set('inventory-officials-decision.txt',token+' no '+clock);
       else files.delete('inventory-officials-decision.txt');
       engine.applyUserResult(state,fixture,{});

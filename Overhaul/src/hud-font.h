@@ -16,6 +16,7 @@ class HudFont {
         std::unique_ptr<ImageWrapper> image;
     };
     std::array<Glyph, 95> glyphs;
+    std::size_t nextGlyph = 1;
     static constexpr float em = 64.0f;
 
     static std::string ascii(std::string_view input) {
@@ -42,6 +43,15 @@ public:
             }
         }
         return true;
+    }
+
+    void warmOne() {
+        while (nextGlyph < glyphs.size()) {
+            auto& glyph = glyphs[nextGlyph++];
+            if (glyph.image || glyph.file.empty()) continue;
+            glyph.image = std::make_unique<ImageWrapper>(glyph.file, true, false);
+            break;
+        }
     }
 
     void draw(CanvasWrapper& canvas, std::string_view value, float x, float y, float w, float h,

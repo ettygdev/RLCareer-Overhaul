@@ -11,6 +11,27 @@ function installManagerMenus() {
   const style = document.createElement('style');
   style.id = 'rlc-manager-menus';
   style.textContent = `
+    html[data-rlc-layout] :is(#app,#office-root,#window-root,.two-blocks,.dl-book,.modal,.big-list,.doc-page,.rlc-ranked),
+    html[data-rlc-layout] :is(#app,#office-root,#window-root,.two-blocks,.dl-book,.modal,.big-list,.doc-page,.rlc-ranked) * {scrollbar-width:none!important}
+    html[data-rlc-layout] body :is(.rlc-social-scroll,.xs,.fifa-screen:has(.follow-card),.rlc-ranked-table,textarea,select,.rlc-table-scroll),
+    html[data-rlc-layout] body :is(.rlc-social-scroll,.xs,.fifa-screen:has(.follow-card)) * {scrollbar-width:thin!important;scrollbar-color:var(--raise-line) transparent}
+    html[data-rlc-layout] .dl-book :is(.dl-card,.dl-card-body,.dl-card-tri,.dl-card-line,.dl-card-stats,.dl-them){background:var(--panel-2)!important;color:var(--text);border-color:var(--rule)!important}
+    html[data-rlc-layout] .dl-book :is(.dl-k,.dl-row-k,.dl-card-club,.dl-sign-k,.dl-field label){color:var(--text-dim)!important}
+    html[data-rlc-layout] .dl-book .dl-spine{background:linear-gradient(90deg,var(--panel),var(--navy-1),var(--panel))!important}
+    html[data-rlc-layout] .dl-book :is(.dl-row,.dl-sub,.dl-card-tri>*,.dl-opts-k){border-color:var(--rule)!important}
+    html[data-rlc-layout] .two-blocks:is(.media-screen,.agents-screen,.search-screen){grid-template-columns:minmax(0,1.32fr) minmax(0,1fr);gap:clamp(12px,1.4vw,24px);background:transparent}
+    html[data-rlc-layout] :is(.media-screen,.agents-screen,.search-screen) :is(.tb-light,.tb-dark){border:1px solid var(--rule);border-radius:12px;background:var(--panel);padding:clamp(12px,1.5vw,26px);min-width:0}
+    html[data-rlc-layout] :is(.media-screen,.agents-screen,.search-screen,.sf-screen) .tb-title{font-size:clamp(21px,1.65vw,32px);font-weight:800;letter-spacing:.025em;padding-bottom:12px;border-bottom:1px solid var(--rule);color:var(--text)}
+    html[data-rlc-layout] .two-blocks :is(.mo-cards,.sr-cards,.ag-cards){gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(226px,100%),1fr));grid-auto-rows:minmax(132px,auto);align-content:start;padding:2px 6px 12px 0}
+    html[data-rlc-layout] .two-blocks :is(.mo-card,.sr-card,.ag-card){background:var(--panel-2);border:1px solid var(--rule);border-radius:8px;box-shadow:none;transition:background .12s,border-color .12s}
+    html[data-rlc-layout] .two-blocks :is(.mo-card,.sr-card,.ag-card):is(:hover,.on,:focus-visible){background:var(--raise);border-color:var(--accent);box-shadow:inset 3px 0 var(--accent);transform:none}
+    html[data-rlc-layout] .two-blocks :is(.mo-card-title,.sr-card-name,.mo-who-name,.mo-from-brand){font-weight:750;font-size:clamp(16px,1.14vw,22px);color:var(--text)}
+    html[data-rlc-layout] .two-blocks :is(.mo-card-away,.sr-card-sub,.mo-from-job,.mo-closes-big){color:var(--text-dim);font-size:var(--f-small)}
+    html[data-rlc-layout] .two-blocks :is(.mo-card-fee,.sr-card-rating,.mo-fee-big,.ag-cut){color:var(--accent);font-variant-numeric:tabular-nums}
+    html[data-rlc-layout] .two-blocks .mo-card.taken{border-left:3px solid var(--green)}
+    html[data-rlc-layout] .two-blocks :is(.mo-who,.mo-head,.ag-note,.mo-mail){padding:14px;background:var(--panel-2);border-radius:8px}
+    html[data-rlc-layout] .two-blocks .mo-fact{padding:10px 0;border-bottom:1px solid var(--rule)}
+    @media(max-width:850px){html[data-rlc-layout] .two-blocks:is(.media-screen,.agents-screen,.search-screen){grid-template-columns:1fr;overflow:auto;grid-auto-rows:minmax(380px,65vh)}}
     html[data-rlc-layout] .rlc-squad-arena {
       display:grid; grid-template-columns:minmax(0,1.8fr) minmax(250px,1fr);
     }
@@ -20,17 +41,22 @@ function installManagerMenus() {
     html[data-rlc-layout] .rlc-squad-arena .pitch-wrap { padding:0; }
     html[data-rlc-layout] .rlc-squad-arena .pitch {
       width:100%; max-width:none; height:clamp(345px,44vh,510px); aspect-ratio:auto;
-      border:1px solid var(--raise-line); border-radius:12% / 18%;
-      background:repeating-linear-gradient(90deg,color-mix(in srgb,var(--text) 3%,transparent) 0 10%,transparent 10% 20%),
-        linear-gradient(90deg,var(--rlc-pitch-left),var(--rlc-pitch-middle) 50%,var(--rlc-pitch-right));
-      isolation:isolate;
+      isolation:isolate;border:2px solid var(--raise-line);border-radius:9% / 16%;
+      background:radial-gradient(circle at center, var(--accent) 0 3px,transparent 4px),
+        linear-gradient(90deg,transparent 49.9%,#badbfa55 49.9% 50.1%,transparent 50.1%),
+        radial-gradient(ellipse 42% 85% at left,#318be540,transparent),
+        radial-gradient(ellipse 42% 85% at right,#ff98482b,transparent),var(--navy-1);
+      box-shadow:inset 0 0 0 8px #08182940,inset 0 0 0 9px #c5e1fa33;
     }
     html[data-rlc-layout] .rlc-squad-arena .pitch::before {
-      content:""; position:absolute; inset:0 50% 0 auto; border-right:1px solid color-mix(in srgb,var(--text) 31%,transparent);
+      content:""; position:absolute; inset:0; border:0;
+      background:radial-gradient(circle at 13% 17%,#f7ce75 0 4px,transparent 5px),radial-gradient(circle at 13% 83%,#f7ce75 0 4px,transparent 5px),
+        radial-gradient(circle at 87% 17%,#f7ce75 0 4px,transparent 5px),radial-gradient(circle at 87% 83%,#f7ce75 0 4px,transparent 5px),
+        radial-gradient(circle at 50% 7%,#f7ce75 0 4px,transparent 5px),radial-gradient(circle at 50% 93%,#f7ce75 0 4px,transparent 5px);
       pointer-events:none; z-index:-1;
     }
     html[data-rlc-layout] .rlc-squad-arena .pitch-half {
-      inset:50% auto auto 50%; width:20%; margin:0; aspect-ratio:1;
+      inset:50% auto auto 50%; width:20%;height:auto;margin:0;aspect-ratio:1;
       transform:translate(-50%,-50%); border:1px solid color-mix(in srgb,var(--text) 38%,transparent); border-radius:50%;
     }
     html[data-rlc-layout] .rlc-squad-arena .pitch :is(.pitch-d,.pitch-six,.pitch-corner,.pitch-box,.pitch-spot) { display:none; }
@@ -68,26 +94,68 @@ function installManagerMenus() {
     html[data-rlc-layout] .rlc-squad-arena .tile[data-key="training"] { min-height:100px; }
 
     html[data-rlc-layout] .rlc-career-page.season-screen .season-plate {
-      min-height:clamp(178px,23vh,285px); grid-template-columns:minmax(0,1fr) minmax(140px,30%);
-      grid-template-rows:auto 1fr; align-content:center; gap:12px clamp(16px,3vw,54px);
-      padding:clamp(16px,2.4vw,36px);
+      min-height:0; grid-template-columns:minmax(0,1fr) minmax(115px,20%);
+      grid-template-rows:auto auto; align-content:center; gap:14px 22px;
+      padding:clamp(16px,1.7vw,28px);
       background:radial-gradient(ellipse at 83% 50%,color-mix(in srgb,var(--raise) 80%,transparent),transparent 58%),linear-gradient(115deg,var(--panel-2),var(--ground));
       /* alignStripes sets an inline offset for the native competition texture. */
       background-position:center !important;
     }
     html[data-rlc-layout] .rlc-career-page .season-plate .sp-big {
-      grid-column:1; grid-row:1; font-size:clamp(23px,2.4vw,42px); text-transform:none;
+      grid-column:1; grid-row:1; font-size:clamp(24px,2.2vw,40px); text-transform:uppercase;
+      font-style:italic; font-weight:800; letter-spacing:.025em; color:var(--text);
     }
     html[data-rlc-layout] .rlc-career-page .season-plate .sp-mark {
       grid-column:2; grid-row:1 / span 2; justify-self:center;
-      width:100%; max-width:320px; height:clamp(125px,20vh,235px); object-position:center;
+      width:100%; max-width:190px; height:clamp(98px,13vh,148px); object-position:center;
+      object-fit:contain; filter:drop-shadow(0 6px 10px #020d1955);
     }
-    html[data-rlc-layout] .rlc-career-page .season-plate .ux-plate { padding:0; align-self:start; }
+    html[data-rlc-layout] .rlc-career-page .season-plate .ux-plate {
+      display:flex; flex-wrap:wrap; align-items:center; gap:10px 24px; padding:14px 0 0;
+      background:var(--rlc-divider) left top / 100% 1px no-repeat; grid-column:1;
+    }
+    html[data-rlc-layout] .season-screen .season-plate .ux-line {
+      font-size:clamp(.95rem,1vw,1.15rem); color:var(--text-dim); line-height:1.45;
+    }
+    html[data-rlc-layout] .season-plate .ux-line b { color:var(--text); font-weight:800 }
     html[data-rlc-layout] .rlc-career-page .season-plate .ux-pool {
-      font-size:clamp(19px,2.5vw,41px); white-space:normal;
+      font-size:clamp(18px,1.45vw,26px); white-space:normal; font-weight:800;
       text-transform:none; color:var(--accent); background:none; -webkit-text-fill-color:currentColor;
     }
     html[data-rlc-layout] .rlc-career-page.season-screen .world-tile { max-height:none; }
+    html[data-rlc-layout] .season-screen .tile.content .nm-big:not(.huge) {
+      --nm-badge:clamp(46px,9vh,104px);width:100%;padding:6px 0;align-content:center;
+      grid-template-columns:minmax(0,1fr);text-align:center;row-gap:2px;
+    }
+    html[data-rlc-layout] .season-screen .nm-big .nm-teams {
+      grid-column:1/-1;text-align:center;padding-top:0;margin-top:clamp(4px,1vh,12px);
+    }
+    html[data-rlc-layout] .season-screen .nm-big .nm-date {color:var(--text-dim);font-weight:650;margin:0}
+    html[data-rlc-layout] .season-screen .nm-big .nm-name {white-space:normal;line-height:1.15;overflow-wrap:anywhere}
+    @media(max-height:780px){
+      html[data-rlc-layout] .season-screen .tile.content .nm-big:not(.huge) {--nm-badge:6vh;padding:0}
+    }
+    html[data-rlc-layout] .season-screen .nm-round {
+      font-size:clamp(1rem,1.2vw,1.35rem); font-weight:800; color:var(--accent); text-transform:uppercase;
+    }
+    html[data-rlc-layout] .season-screen .nm-date { font-size:.9rem; margin:4px 0 12px }
+    html[data-rlc-layout] .season-screen .nm-big .nm-teams {
+      display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); align-items:start;
+    }
+    html[data-rlc-layout] .season-screen .nm-big .nm-side { max-width:none }
+    html[data-rlc-layout] .season-screen .nm-name { font-size:clamp(.9rem,1vw,1.1rem); font-weight:800 }
+    html[data-rlc-layout] .season-screen .nm-big .nm-v {
+      background:none; color:var(--accent); font-style:italic; font-size:1.65rem; width:auto;
+      height:var(--nm-badge); display:grid; place-items:center;
+    }
+    html[data-rlc-layout] .season-screen .tile.content .nm-big:not(.huge) .nm-v {
+      display:flex;align-items:center;justify-content:center;line-height:1;font-weight:850;
+      font-size:clamp(20px,2.7vh,32px);letter-spacing:-.025em;color:var(--text);
+      text-shadow:0 0 6px #87d4ff99,0 0 16px #47baff66;
+      background:radial-gradient(ellipse closest-side,#5dbbff30,transparent);
+      min-width:2.6em;text-transform:uppercase;
+    }
+    html[data-rlc-layout] .season-screen .tile.content .nm-big:not(.huge) .nm-v::after {content:"S"}
     html[data-rlc-layout] .rlc-world-preview {
       display:grid; grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);
       gap:var(--rlc-page-gap); padding:var(--rlc-page-pad); align-items:center;
@@ -284,19 +352,14 @@ function installManagerMenus() {
     html[data-rlc-layout] .ow-season .dg-team.mine { background:color-mix(in srgb,var(--accent) 19%,var(--panel)); box-shadow:inset 2px 0 var(--accent); }
     html[data-rlc-layout] .ow-season .ev-gfx > .gfx-bracket {
       position:relative; inset:auto; min-width:810px; min-height:390px;
-      padding:22px; background:linear-gradient(125deg,var(--panel-2),var(--ground));
+      padding:22px; background:transparent;
+    }
+    html[data-rlc-layout] .ow-season .ev-gfx:has(> .gfx-bracket) {
+      background:var(--panel);
     }
     html[data-rlc-layout] .ow-season .gfx-bracket .brk-head,
     html[data-rlc-layout] .ow-season .gfx-bracket .brk-grouphead { color:var(--text-dim); }
     html[data-rlc-layout] .ow-season .gfx-bracket .brk-links { color:var(--raise-line); }
-    html[data-rlc-layout] .ow-season .gfx-bracket .brk-side .brk-name { background:var(--raise); color:var(--text); }
-    html[data-rlc-layout] .ow-season .gfx-bracket .brk-side.tbd .brk-name { background:var(--panel); color:var(--text-dim); }
-    html[data-rlc-layout] .ow-season .gfx-bracket .brk-score {
-      background:var(--ground); color:var(--text); font-variant-numeric:tabular-nums;
-    }
-    html[data-rlc-layout] .ow-season .gfx-bracket .brk-side.won .brk-score {
-      background:var(--accent); color:var(--accent-ink);
-    }
 
     html[data-rlc-layout] .rlc-career-page.season-screen .big-cal {
       align-self:stretch; display:grid; grid-template-rows:auto minmax(0,1fr);
@@ -439,7 +502,7 @@ function installManagerMenus() {
       const load = tiles.querySelector('.pm-door-load');
       const create = tiles.querySelector('.pm-door-new');
       const hasSaves = typeof preSaves !== 'undefined' && Array.isArray(preSaves) && preSaves.length > 0;
-      const primary = hasSaves ? load : create;
+      const primary = (hasSaves ? load : create) || tiles.querySelector('.pm-door-career');
       if (!primary) return html;
       menu.classList.add('rlc-main-menu');
       primary.classList.add('rlc-main-primary');
@@ -527,6 +590,7 @@ function installManagerMenus() {
       const view = template(html);
       if (tab === 'squad') {
         const page = view.content.querySelector('.rlc-career-page');
+        page?.classList.add('rlc-squad-page');
         const pitch = page?.querySelector('.squad-pitch > .pitch-wrap');
         if (pitch) {
           page.classList.add('rlc-squad-arena');

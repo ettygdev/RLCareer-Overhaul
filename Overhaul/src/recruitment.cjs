@@ -110,10 +110,19 @@ function installRecruitment(engine,makeRules,research,botStyles) {
       const [lo,hi]=native.rlc.rating;
       const item=state.inbox?.findLast(entry=>entry.type==='scout_report' && entry.id>=firstNewId &&
         entry.title?.endsWith(player.name));
-      if (item && lo!==hi) {
+      if (item) {
         const fr=/^fr\b/i.test(state.lang || state.language || '');
-        item.body=fr ? `${player.name} · Note estimée ${lo}–${hi}. Consulte le rapport dans Scouting.` :
-          `${player.name} · Estimated overall ${lo}–${hi}. See the report in Scouting.`;
+        const club=engine.teamById?.(state,player.teamId)?.name || (fr?'agent libre':'free agent');
+        const fmt=range=>range[0]===range[1]?String(range[0]):range.join('–');
+        const traits=R.attributes.map((skill,i)=>({name:skill[fr?2:1],range:native.rlc.skills[i]}))
+          .sort((a,b)=>b.range[0]+b.range[1]-a.range[0]-a.range[1]);
+        const list=rows=>rows.map(row=>row.name+' '+fmt(row.range)).join(', ');
+        const value=engine.playerValue?.(state,player);
+        const valuation=Number.isFinite(value) ? ' '+(fr?'Valeur estimée':'Estimated value')+' '+
+          (engine.fmtMoney?.(value) ?? '$'+Math.round(value).toLocaleString(fr?'fr':'en'))+'.':'';
+        item.body=fr ?
+          `${player.name} (${club}, ${player.age} ans). Note estimée ${fmt([lo,hi])}, potentiel ${native.potLo}–${native.potHi}.${valuation} Points forts ${list(traits.slice(0,2))}. À travailler ${list(traits.slice(-2))}.` :
+          `${player.name} (${club}, age ${player.age}). Estimated overall ${fmt([lo,hi])}, potential ${native.potLo}–${native.potHi}.${valuation} Strengths ${list(traits.slice(0,2))}. Areas to develop ${list(traits.slice(-2))}.`;
       }
     }
   }
@@ -174,6 +183,11 @@ function installRecruitment(engine,makeRules,research,botStyles) {
     const view=nativeView.call(this,state,player,...args);
     if (own(state,player)) return {...view,ratingKnown:true,rating:player.rating,
       rlcSkills:attributes(player)?.map(value=>[value,value])};
+    if (state.mode==='player' && Number.isFinite(player.rating)) {
+      const estimate=Math.round(player.rating)+((player.id%5+5)%5-2);
+      return {...view,ratingKnown:false,rating:undefined,rlcPublicEstimate:true,
+        est:{...view.est,ratingLo:R.cap(estimate-4,40,99),ratingHi:R.cap(estimate+4,40,99)}};
+    }
     const report=state.scouts?.reports?.[player.id];
     if (report && !report.rlc) makeReport(state,player,report,null);
     const intel=report?.rlc;
@@ -184,7 +198,7 @@ function installRecruitment(engine,makeRules,research,botStyles) {
       view.est ? {...view.est,ratingLo:'?',ratingHi:'?',potLo:'?',potHi:'?'} : undefined;
     const exact=intel && intel.rating[0]===intel.rating[1];
     return {...view,ratingKnown:!!exact,rating:exact?intel.rating[0]:undefined,
-      wage:exact?view.wage:undefined,value:exact?view.value:undefined,mediaIncome:undefined,reach:undefined,
+      wage:intel?view.wage:undefined,value:intel?view.value:undefined,mediaIncome:undefined,reach:undefined,
       potKnown:!!intel,potLo:intel?report.potLo:undefined,potHi:intel?report.potHi:undefined,
       est:intel?{...estimate,ratingLo:intel.rating[0],ratingHi:intel.rating[1],potLo:report.potLo,potHi:report.potHi}:estimate,
       rlcSkills:intel?.skills,rlcReport:intel?{date:intel.date,scout:intel.scout,level:intel.level,

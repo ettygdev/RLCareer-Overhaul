@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <filesystem>
@@ -33,7 +34,9 @@ public:
 
 struct Choice { std::string id, label; };
 struct Settings {
-    std::array<Choice,16> choices;
+    std::array<Choice,20> choices;
+    std::array<std::string,8> keys{"", "", "", "", "XboxTypeS_DPad_Up", "XboxTypeS_DPad_Left",
+        "XboxTypeS_DPad_Right", "XboxTypeS_DPad_Down"};
     std::string session;
     Tick expires = 0;
     bool enabled = false, calls = false;
@@ -54,10 +57,31 @@ class IO {
         if (!(input >> result.session >> result.enabled >> result.calls >> result.expires)) return {};
         std::string line;
         std::getline(input, line);
-        for (auto& choice : result.choices) {
-            if (!std::getline(input, line)) break;
+        for (std::size_t i = 0; i < 16; ++i) {
+            auto& choice = result.choices[i];
+            if (!std::getline(input, line)) return {};
             const auto split = line.find('\t');
             if (split != std::string::npos) choice = {line.substr(0,split),line.substr(split + 1,64)};
+        }
+        if (std::getline(input, line) && line.starts_with("keys\t")) {
+            auto keys = result.keys;
+            size_t start = 5;
+            for (size_t i = 0; i < keys.size(); ++i) {
+                const auto end = line.find('\t', start);
+                if ((i + 1 == keys.size()) != (end == std::string::npos)) return result;
+                keys[i] = line.substr(start, end == std::string::npos ? end : end - start);
+                if (keys[i].size() > 28 || !std::all_of(keys[i].begin(), keys[i].end(), [](char c) {
+                    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+                })) return result;
+                if (!keys[i].empty() && std::find(keys.begin(), keys.begin() + i, keys[i]) != keys.begin() + i)
+                    return result;
+                start = end + 1;
+            }
+            result.keys = std::move(keys);
+        }
+        for (std::size_t i = 16; i < result.choices.size() && std::getline(input,line); ++i) {
+            const auto split = line.find('	');
+            if (split != std::string::npos) result.choices[i] = {line.substr(0,split),line.substr(split+1,64)};
         }
         return result;
     }
@@ -88,7 +112,7 @@ public:
             Settings settings;
             BotCall bot;
             std::optional<Command> next;
-            Tick configAt = 0, botAt = 0;
+            Tick configAt = 0, botAt = 0, lastValid = 0;
             while (!stop.stop_requested()) {
                 {
                     std::lock_guard lock(mutex);
@@ -102,8 +126,14 @@ public:
                 bool changed = false;
                 if (now >= configAt) {
                     configAt = now + 500;
-                    settings = readSettings(directory);
-                    changed = true;
+                    auto next = readSettings(directory);
+                    // A concurrent refresh must not unbind the controls mid-selection.
+                    // Explicit disable and expiry remain immediate.
+                    if (!next.session.empty() || settings.expires <= now || now - lastValid >= 1500) {
+                        if (!next.session.empty()) lastValid = now;
+                        settings = std::move(next);
+                        changed = true;
+                    }
                 }
                 if (settings.enabled && settings.calls && settings.expires > now && now >= botAt) {
                     botAt = now + 75;

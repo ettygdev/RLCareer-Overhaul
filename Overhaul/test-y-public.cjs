@@ -1,0 +1,35 @@
+'use strict';
+const assert=require('node:assert/strict');
+const {installYChat,createDmRelationships}=require('./src/y-chat.cjs');
+const e={...require('./.build/engine/league.js'),advance(s){s.currentDate=e.addDays(s.currentDate,1);return {ok:true}}};
+installYChat(e,createDmRelationships,require('./src/career-ranked.cjs').careerRankedRules);
+let s={mode:'player',userPlayerId:1,userTeamId:7,currentDate:'2026-01-01',players:[{id:1,name:'Me',teamId:7,followers:500},{id:2,name:'Vatira',teamId:7}],teams:[{id:7,name:'Gentle Mates'}],nextId:20,social:{posts:[{id:10,date:'2026-01-01',kind:'player',authorId:1,text:'kickoffs tonight?'}]},rlcInventory:{social:{friends:[{id:2}]}}};
+const call=(ySocial,text='',replyKey='reply-1234')=>e.setDayNote(s,'rlc-y-chat/v1',JSON.stringify({player:1,ySocial,id:2,text,lang:'en',generative:true,replyKey}));
+const pick=()=>call('wall-read').job;
+const j=pick();assert.equal(j.topic,'comment');
+assert(call('dm-block','block').ok);
+assert(!pick());assert(!call('wall-finish','too late',j.key).ok);
+assert(!call('dm-send','yo').ok);assert(call('dm-read').yBlocked);
+s=JSON.parse(JSON.stringify(s));assert(call('dm-list').yContacts[0].blocked);
+s.playerTalk={threads:{p2:[{text:'during block',from:'peer'}]}};
+assert(call('dm-block','unblock').ok);assert(!call('dm-read').yMessages.length);
+assert(!call('wall-finish','@unauthorized',j.key).ok);
+assert(call('wall-finish','sounds good',j.key).ok);
+assert.equal(s.social.posts[0].replyTo,10);assert.equal(s.social.posts[1].replies,1);
+assert(!call('wall-finish','duplicate',j.key).ok);
+call('dm-send','my private secret');call('dm-block','block');call('dm-block','unblock');
+assert(!call('dm-finish','stale').ok);
+call('dm-send','kys','reply-1235');
+const r=s.social.yRivals[2];assert(r.active);
+if(!r.publicId){
+  r.publicId=s.nextId++;
+  s.social.posts.unshift({id:r.publicId,yPublicConflict:true,date:s.currentDate,kind:'player',authorId:2,text:'conflict'});
+}
+assert.equal(pick().topic,'conflict');assert(!JSON.stringify(pick()).includes('secret'));
+assert(call('wall-finish','enough already',pick().key).ok);
+e.advance(s);call('dm-send','my bad bro sorry','reply-1236');
+assert(r.apology);for(let n=0;n<r.wait;n++)e.advance(s);
+assert(!r.active);assert.equal(pick().topic,'peace');
+assert(call('wall-finish','we sorted it out',pick().key).ok);
+assert.equal(s.social.posts[0].replyTo,r.publicId);
+assert(!pick());console.log('Public thread, isolation, block, rivalry and mediation OK');

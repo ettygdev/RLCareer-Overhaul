@@ -1,0 +1,70 @@
+'use strict';
+const assert=require('node:assert/strict');
+const {installYChat,createDmRelationships}=require('./src/y-chat.cjs');
+const base=require('./.build/engine/league.js');
+const offers=[];
+const e={...base,advance(s){s.currentDate=e.addDays(s.currentDate,1);return {ok:true}},
+ simulateDrill:(s,ok)=>({ok}),careerContract:()=>({clauses:{}}),proposeContract:(s,o)=>{offers.push(o);return {ok:true}},
+ yTeamStyles:()=>[{id:'play1',name:'High pressure'}]};
+installYChat(e,createDmRelationships,require('./src/career-ranked.cjs').careerRankedRules);
+let s={mode:'player',userPlayerId:1,userTeamId:7,currentDate:'2026-01-01',players:[{id:1,name:'Me',teamId:7},{id:2,name:'Vatira',teamId:7},{id:3,name:'Zen',teamId:9}],teams:[{id:7,name:'Gentle Mates',rlcMentalCoach:{id:5,name:'Ferra'}}],social:{posts:[]},rlcInventory:{social:{friends:[{id:2}]}},trust:55};
+let n=0;
+function send(text,id=-1,key='test-action-'+(++n)){
+ const call=(ySocial,text)=>e.setDayNote(s,'rlc-y-chat/v1',JSON.stringify({player:1,ySocial,id,text,lang:'en',generative:true,replyKey:key}));
+ assert(call('dm-send',text).ok);
+ const reply=call('dm-read','').yMessages.at(-1);
+ console.log(text,reply.constraint);
+ if(reply.awaitingAI)assert(call('dm-finish','Understood.').ok);
+ s=JSON.parse(JSON.stringify(s));
+ return reply;
+}
+send('Wanna Q some ranked ?',2);
+assert.deepEqual(s.rlcInventory.social.party,[2]);
+send('Can we practice shooting tomorrow?');
+assert.match(e.dayNotes(s)['2026-01-02'],/Shooting/);
+e.advance(s);
+const initial=s.trust;
+e.simulateDrill(s,false);assert.equal(s.trust,initial);
+e.simulateDrill(s,true);e.simulateDrill(s,true);assert.equal(s.trust,initial+1);
+send('Can we train tomorrow?');
+e.advance(s);e.advance(s);assert.equal(s.trust,initial);
+send('Can we try high pressure?');send('no');assert(!s.social.yTactic);
+send('Can we try high pressure?');send('yes');assert.equal(s.social.yTactic.plan,'play1');
+send('Can we scout Zen?');send('yes');assert.equal(s.teams[0].rlcScoutingJob.playerId,3);
+send('Can I get a contract for $500 for 2 seasons?');assert(!offers.length);
+send('yes',-1,'confirm-test');send('yes',-1,'confirm-test');assert.equal(offers.length,1);assert.equal(offers[0].wage,500);
+send('I want to leave the club');e.advance(s);assert.match(send('yes').constraint,/expired/);
+send('Can we negotiate my salary?');
+assert.equal(send('$650 for 3 seasons').thread.proposal.wage,650);
+send('no');assert.equal(offers.length,1);
+send('Can I get a contract for $500 for 2 seasons?');
+assert.equal(send('plutôt 750 $').thread.proposal.seasons,2);
+assert.equal(send('3 saisons').thread.proposal.wage,750);
+assert.equal(offers.length,1);
+send('oui');assert.equal(offers.length,2);assert.equal(offers[1].seasons,3);assert.equal(offers[1].wage,750);
+send('On peut bosser les tirs demain ?');
+assert.match(e.dayNotes(s)[e.addDays(s.currentDate,1)],/Shooting/);
+assert.equal(s.social.yPractice[0].status,'done');
+assert.equal(s.social.yPractice[1].status,'missed');
+assert.equal(Object.keys(send('hello',2)&&s.social.yGrowth).includes('coach:5'),true);
+const dm=(ySocial,fields={})=>e.setDayNote(s,'rlc-y-chat/v1',JSON.stringify({player:1,ySocial,id:2,replyKey:'voice-test',generative:true,...fields}));
+const unread=()=>dm('dm-list').yContacts.find(p=>p.id===2).unread;
+dm('dm-seen');assert.equal(unread(),0);
+const before=dm('dm-read').yCharacter.voice;
+dm('dm-send',{language:'en',lang:'fr',text:'sounds good, tomorrow?'});
+assert.equal(dm('dm-read').yMessages.at(-1).dmLang,'en');
+assert.equal(unread(),0);
+dm('dm-finish',{text:'tomorrow works'});
+assert.equal(unread(),1);
+s=JSON.parse(JSON.stringify(s));assert.equal(unread(),1);
+dm('dm-seen');assert.equal(unread(),0);
+assert.equal(dm('dm-read').yCharacter.voice,before);
+assert.notEqual(before,dm('dm-read',{id:-1}).yCharacter.voice);
+dm('dm-send',{language:'fr',lang:'en',text:'what about you?',replyKey:'voice-test2'});
+assert.equal(dm('dm-read').yMessages.at(-1).dmLang,'fr');
+dm('dm-finish',{replyKey:'voice-test2',visible:true,text:'ça va'});
+assert.equal(unread(),0);
+for(const text of ['aiiiiight bet','nah thank u','i feel u']){
+  send(text,2);assert(s.social.yDms[2].at(-1).mine,text);
+}
+console.log('Y actions OK');

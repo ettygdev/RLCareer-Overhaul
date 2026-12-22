@@ -88,6 +88,8 @@ function installBroadcastResult(engine, curtain, injector, rcon, renderer, delay
       if (!pending.hadTimeout && token === resultToken(pending) && Number(at) <= now && now - Number(at) < 12000)
         since = Number(at);
     } catch { /* Start the clock at the confirmed card if the game snapshot is unavailable. */ }
+    // Never let a delayed native acknowledgement consume the entire visible hold.
+    if(!pending.payload.seriesOver)since=Math.max(since,now-Math.floor(duration*.15));
     pending.deadline = since + duration;
     if (!pending.payload.seriesOver) {
       const lead = Math.min(loadLeadMs, Math.floor(duration * 0.6));
@@ -126,12 +128,25 @@ function installBroadcastResult(engine, curtain, injector, rcon, renderer, delay
     clearTimeout(pending.loadTimer);
     if (!pending.cancelled) {
       view(pending, 'released');
+      if (!pending.payload.seriesOver) {
+        pending.cleanup=setTimeout(()=>{
+          if (gate!==pending || pending.cancelled) return;
+          try {
+            const owner=io.read(pending.dir,'inventory-result-view.txt').split(' ')[0];
+            if (owner!==resultToken(pending)) return;
+            view(pending,'closed');
+            io.write(pending.dir,'inventory-intermission.txt','');
+          } catch {}
+        },5000);
+        pending.cleanup.unref?.();
+      }
       releaseLaunch(pending);
     } else pending.release?.();
   }
 
   function clearGate() {
     if (!gate) return;
+    clearTimeout(gate.cleanup);
     gate.cancelled = true;
     const pending = gate;
     finish(pending);

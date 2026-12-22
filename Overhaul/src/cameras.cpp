@@ -4,6 +4,7 @@
 #include "bakkesmod/wrappers/GameEvent/ReplayDirectorWrapper.h"
 #include "bakkesmod/wrappers/GameEvent/ReplaySoccarWrapper.h"
 #include "intermission-music.h"
+#include "camera-session-io.h"
 #include "bakkesmod/plugin/bakkesmodplugin.h"
 #include "bakkesmod/plugin/pluginwindow.h"
 #include "imgui.h"
@@ -70,13 +71,13 @@ struct Request {
     std::array<std::string, 2> names, crests;
     std::string header;
     bool postmatch = false;
+    bool ranked = false;
 };
 
-Request readRequest(const std::filesystem::path& file) {
-    std::ifstream in(file, std::ios::binary);
+Request readRequest(std::istream& in) {
     Request value;
     unsigned count = 0;
-    if (!(in >> value.token >> value.expires >> count) || (count != 6 && count != 5) ||
+    if (!(in >> value.token >> value.expires >> count) || count < 1 || count > 6 ||
         value.token.size() > 100 || value.expires <= nowMs()) return {};
     std::string line;
     std::getline(in, line);
@@ -86,6 +87,10 @@ Request readRequest(const std::filesystem::path& file) {
         value.blueWins > value.bestOf || value.orangeWins > value.bestOf) {
         value.game = value.bestOf = value.blueWins = value.orangeWins = 0;
     }
+    std::string kind;
+    series >> kind;
+    value.ranked = kind == "ranked";
+    if (value.ranked && count % 2 == 0) return {};
     for (unsigned i = 0; i < count && std::getline(in, line); ++i) {
         const auto separator = line.find('\t');
         const auto name = key(line.substr(0, separator));
@@ -123,12 +128,21 @@ public:
         directory = gameWrapper->GetDataFolder() / "rlcareermode";
         lifecycle = std::make_shared<int>(0);
         quickIo.start(directory);
-        for (unsigned i = 0; i < quickKeys.size(); ++i) quickKeyIndices[i] = gameWrapper->GetFNameIndexByString(quickKeys[i]);
+        sessionIo.start(directory);
         hudFontReady = hudFont.prepare(directory / "inventory-font-bahnschrift-v1");
         cvarManager->registerCvar("rlcareercameras_hud", "1", "Career spectator overlay", true, true, 0, true, 1);
         std::weak_ptr<int> life = lifecycle;
         gameWrapper->RegisterDrawable([this, life](CanvasWrapper canvas) {
             if (life.expired()) return;
+            sessionIo.receive();
+            if (hudFontReady) hudFont.warmOne();
+            if (request.ranked) {
+                auto rankedServer = gameWrapper->GetGameEventAsServer();
+                if (rankedServer && rankedServer.GetbMatchEnded()) captureRanked(rankedServer);
+                pollQuickInput();
+                updateQuickChat(canvas);
+                return;
+            }
             auto server = gameWrapper->GetGameEventAsServer();
             updateReplaySave(server);
             capturePostmatch(server);
@@ -154,11 +168,22 @@ public:
         gameWrapper->HookEvent("Function TAGame.GameEvent_Soccar_TA.HandleReplayFinished", [this](std::string) {
             refereeReplayUntil = 0;
         });
-        cvarManager->registerNotifier("rlc_quick_direction", [this](std::vector<std::string> args) {
-            if (args.size() == 2 && args[1].size() == 1 && args[1][0] >= '0' && args[1][0] <= '3')
-                if (const auto direction = unsigned(args[1][0] - '0'); quickKeyIndices[direction] <= 0)
-                    quickDirection(direction);
-        }, "Career quick chat D-pad routing", PERMISSION_ALL);
+        gameWrapper->HookEvent("Function TAGame.GFxData_GameEvent_TA.OnOpenMidgameMenu",
+            [this,life](std::string) {
+                if (life.expired()) return;
+                quickPauseServer = gameWrapper->GetGameEventAsServer().memory_address;
+                quickWasPaused = gameWrapper->IsPaused();
+                pendingQuickCommand.reset();
+                quickGroup = -1;
+                quickMenuUntil = quickTextUntil = 0;
+            });
+        gameWrapper->HookEvent("Function TAGame.GFxData_GameEvent_TA.OnCloseMidgameMenu",
+            [this,life](std::string) { if (!life.expired()) quickPauseServer = 0; });
+        cvarManager->registerNotifier("rlcareer_overhaul_quick_direction", [this](std::vector<std::string> args) {
+            if (args.size() != 2 || args[1].size() != 1 || args[1][0] < '0' || args[1][0] > '7') return;
+            const auto slot = unsigned(args[1][0] - '0');
+            if (!quickKeys[slot].empty() && !quickHeld[slot]) dispatchQuickDirection(slot);
+        }, "Career quick chat input routing", PERMISSION_ALL);
         nextTick();
         cvarManager->log("RL Career Cameras: loaded");
     }
@@ -166,13 +191,16 @@ public:
     void onUnload() override {
         syncOfficialsMenu(false);
         setQuickBinds(false);
-        cvarManager->removeNotifier("rlc_quick_direction");
+        cvarManager->removeNotifier("rlcareer_overhaul_quick_direction");
         quickIo.stop();
+        sessionIo.stop();
         gameWrapper->UnhookEventPost("Function TAGame.ReplayDirector_TA.EventAutoSaveChanged");
         gameWrapper->UnhookEvent(demoEvent);
         gameWrapper->UnhookEvent(destroyEvent);
         gameWrapper->UnhookEvent("Function TAGame.GameEvent_Soccar_TA.StartReplay");
         gameWrapper->UnhookEvent("Function TAGame.GameEvent_Soccar_TA.HandleReplayFinished");
+        gameWrapper->UnhookEvent("Function TAGame.GFxData_GameEvent_TA.OnOpenMidgameMenu");
+        gameWrapper->UnhookEvent("Function TAGame.GFxData_GameEvent_TA.OnCloseMidgameMenu");
         endTechnicalPause(gameWrapper->GetGameEventAsServer(), Recovery::Resume);
         setReplacement(false);
         setNativeMatchInfo(false);
@@ -193,7 +221,7 @@ public:
 
     void Render() override {
         if (!officialsMenuWanted || officialsMenuSubmitted) return;
-        std::ifstream file(directory / "inventory-officials-break.txt");
+        auto file = sessionIo.read(CameraSessionIO::Timeout);
         std::string token, phase;
         long long end = 0, scoreboardEnd = 0;
         if (!(file >> token >> phase >> end >> scoreboardEnd) || end <= nowMs() ||
@@ -247,17 +275,22 @@ private:
     long long nextMusicRetry = 0;
     IntermissionMusic intermissionMusic;
     quickChat::IO quickIo;
+    CameraSessionIO sessionIo;
     quickChat::Settings quickSettings;
     quickChat::BotCall botCall;
     quickChat::Rate quickRate;
     std::optional<quickChat::Command> pendingQuickCommand;
-    std::array<int,4> quickKeyIndices{};
-    std::array<bool,4> quickHeld{};
-    static constexpr std::array quickKeys{"XboxTypeS_DPad_Up", "XboxTypeS_DPad_Left",
-        "XboxTypeS_DPad_Right", "XboxTypeS_DPad_Down"};
-    std::array<std::string, 4> savedQuickBinds;
+    std::array<int,8> quickKeyIndices{};
+    std::array<bool,8> quickHeld{};
+    std::array<std::string,8> quickKeys, savedQuickBinds;
+    bool quickKeyboard = false;
     bool quickBinds = false;
+    std::uintptr_t quickPauseServer = 0;
+    bool quickWasPaused = false;
+    std::string rankedCaptured;
     int quickGroup = -1;
+    std::array<long long,8> quickPulseAt{};
+    long long nextQuickBindCheck = 0;
     long long quickMenuUntil = 0, lastQuickCall = 0, lastBotCall = 0, quickTextUntil = 0;
     std::string quickSpeaker, quickText;
     long long tacticUntil = 0;
@@ -490,7 +523,7 @@ private:
             officialsRead = now + 120;
             Officials next;
             int allowed = 0, recovery = 0;
-            std::ifstream cfg(directory / "inventory-officials.txt");
+            auto cfg = sessionIo.read(CameraSessionIO::Officials);
             if (cfg >> next.token >> next.expires >> next.referee >> allowed >> next.fraction >> next.duration >> recovery &&
                 next.expires > now && next.referee >= 10 && next.referee <= 99 && next.token != officials.token) {
                 endTechnicalPause(server, Recovery::Resume);
@@ -498,7 +531,7 @@ private:
                 next.recovery = recovery == 2 ? Recovery::Restart : recovery == 1 ? Recovery::Kickoff : Recovery::Resume;
                 officials = next;
             }
-            std::ifstream pause(directory / "inventory-officials-break.txt");
+            auto pause = sessionIo.read(CameraSessionIO::Timeout);
             std::string phase, token;
             long long finish = 0, scoreUntil = 0;
             if (pause >> token >> phase >> finish >> scoreUntil &&
@@ -590,6 +623,10 @@ private:
         const bool technical = issueServer && now >= issueStart && now < issueEnd;
         if ((breakPhase == "timeout" && now < breakEnds + 600) || (breakPhase == "loading" && now < breakEnds)) {
             drawTimeout(panel, width, height, referee, now, breakPhase == "loading" || now >= breakEnds);
+        } else if (issueServer && now < issueStart) {
+            panel.box(0,0,width,height,{7,11,17,255});
+            panel.text("RLCS REFEREE #" + std::to_string(officials.referee) + " PAUSED THE GAME",
+                0,height*.5f-34,width,68,38,teamHud::white,true);
         } else if (technical) {
             const float x=(width-720)/2, y=(height-290)/2;
             panel.box(0,0,width,height,{7,11,17,255});
@@ -668,6 +705,7 @@ private:
     }
 
     void restore(ServerWrapper server) {
+        quickPauseServer = 0;
         setQuickBinds(false);
         setReplacement(false);
         setNativeMatchInfo(false);
@@ -697,7 +735,7 @@ private:
     void captureOvertime(ServerWrapper server) {
         if (!server || gameWrapper->IsInOnlineGame() || gameWrapper->IsInReplay() ||
             gameWrapper->IsInFreeplay() || !server.GetbOverTime()) return;
-        std::ifstream requestFile(directory / "inventory-overtime-request.txt");
+        auto requestFile = sessionIo.read(CameraSessionIO::Overtime);
         std::string token;
         long long expires = 0;
         if (!(requestFile >> token >> expires) || token.size() > 120 || expires <= nowMs()) return;
@@ -798,7 +836,7 @@ private:
             postmatch.reset();
             return;
         }
-        std::ifstream transition(directory / "inventory-intermission.txt");
+        auto transition = sessionIo.read(CameraSessionIO::Transition);
         std::string token, phase;
         long long start = 0, deadline = 0, at = 0;
         if (transition >> token >> start >> deadline && token == result.token &&
@@ -806,7 +844,7 @@ private:
             result.start = start;
             result.deadline = deadline;
         }
-        std::ifstream input(directory / "inventory-result-view.txt");
+        auto input = sessionIo.read(CameraSessionIO::ResultView);
         if (input >> token >> phase >> at && token == result.token && at >= result.capturedAt - 2000) {
             result.confirmed = true;
             if (phase == "closed") {
@@ -838,7 +876,7 @@ private:
     void loadPostmatchFrame(Postmatch& result, long long now) {
         if (result.frame || now < result.nextFrameRead) return;
         result.nextFrameRead = now + 50;
-        std::ifstream input(directory / "inventory-result-frame.txt");
+        auto input = sessionIo.read(CameraSessionIO::ResultFrame);
         std::string token, filename;
         if (!(input >> token >> filename) || token != result.token ||
             filename != "inventory-result-" + result.token + "-" + std::to_string(result.capturedAt) + ".png") return;
@@ -899,12 +937,12 @@ private:
     }
 
     void updateMusic() {
-        std::ifstream input(directory / "inventory-music.txt");
+        auto input = sessionIo.read(CameraSessionIO::Music);
         std::string timeoutCue;
         long long expires = 0;
         if (!(input >> timeoutCue >> expires) || expires <= nowMs() || !timeoutCue.starts_with("timeout-"))
             timeoutCue.clear();
-        std::ifstream fallback(directory / "inventory-intermission-music.txt");
+        auto fallback = sessionIo.read(CameraSessionIO::ResultMusic);
         std::string resultCue;
         if (!(fallback >> resultCue >> expires) || expires <= nowMs() || quickSettings.session.empty() ||
             !resultCue.starts_with("postmatch-" + quickSettings.session + "-")) resultCue.clear();
@@ -943,8 +981,24 @@ private:
 
     void pollQuickInput() {
         quickIo.receive(quickSettings,botCall);
-        if (!quickBinds) return;
+        if (quickSettings.keys != quickKeys) {
+            const bool wasBound = quickBinds;
+            if (wasBound) setQuickBinds(false);
+            quickKeys = quickSettings.keys;
+            for (unsigned i = 0; i < quickKeys.size(); ++i)
+                quickKeyIndices[i] = quickKeys[i].empty() ? 0 : gameWrapper->GetFNameIndexByString(quickKeys[i]);
+            if (wasBound && quickEnabled() && playedInputActive()) setQuickBinds(true);
+        }
+        if (quickBinds && !quickEnabled()) setQuickBinds(false);
         const auto now = nowMs();
+        if (!quickBinds && (!quickEnabled() || now < nextQuickBindCheck)) return;
+        // The Hub can rewrite bindings when it establishes the career match.
+        // Reconcile at a low rate, only while the local Quick Chat owns them.
+        if (now >= nextQuickBindCheck && playedInputActive()) {
+            nextQuickBindCheck = now + 500;
+            setQuickBinds(true);
+        }
+        if (!quickBinds) return;
         if (quickEnabled() && quickSettings.calls && botCall.match == request.token &&
             botCall.created > lastBotCall && botCall.created <= now && now - botCall.created < 3000 &&
             now - lastQuickCall >= 1500 && playedInputActive()) {
@@ -958,29 +1012,83 @@ private:
             const bool pressed = gameWrapper->IsKeyPressed(quickKeyIndices[direction]);
             const bool edge = pressed && !quickHeld[direction];
             quickHeld[direction] = pressed;
-            if (edge) quickDirection(direction);
+            if (edge) dispatchQuickDirection(direction);
         }
         if (pendingQuickCommand && quickIo.publish(*pendingQuickCommand)) pendingQuickCommand.reset();
     }
 
+    void dispatchQuickDirection(unsigned slot) {
+        if (!quickBinds) return;
+        const auto now = nowMs();
+        // BakkesMod dispatches the same press that can be seen by the raw poll.
+        if (now - quickPulseAt[slot] < 80) return;
+        quickPulseAt[slot] = now;
+        quickKeyboard = slot < 4;
+        quickDirection(slot % 4);
+    }
+
     static std::string quickBind(unsigned direction) {
-        return "rlc_quick_direction " + std::to_string(direction);
+        return "rlcareer_overhaul_quick_direction " + std::to_string(direction);
+    }
+
+    static constexpr std::array tacticKeys{"One", "Two", "XboxTypeS_DPad_Up", "XboxTypeS_DPad_Down",
+        "XboxTypeS_DPad_Left", "XboxTypeS_DPad_Right"};
+    std::array<std::optional<std::pair<std::string,std::string>>, tacticKeys.size()> suspendedTacticBinds;
+
+    void suspendTacticBinds(bool active) {
+        for (std::size_t i = 0; i < tacticKeys.size(); ++i) {
+            const std::string key = tacticKeys[i];
+            if (std::find(quickKeys.begin(), quickKeys.end(), key) != quickKeys.end()) continue;
+            const auto binding = cvarManager->getBindStringForKey(key);
+            auto& saved = suspendedTacticBinds[i];
+            if (!active) {
+                if (saved && binding == saved->second) {
+                    cvarManager->removeBind(key);
+                    if (!saved->first.empty()) cvarManager->setBind(key, saved->first);
+                }
+                saved.reset();
+                continue;
+            }
+            std::string filtered;
+            for (std::size_t start = 0; start < binding.size();) {
+                const auto end = binding.find(';',start);
+                auto command = binding.substr(start,end == std::string::npos ? end : end-start);
+                const auto first = command.find_first_not_of(" \t");
+                if (first != std::string::npos && !command.substr(first).starts_with("rlcareer_tactic ") &&
+                    !command.substr(first).starts_with("rlcareer_kickoff ")) {
+                    if (!filtered.empty()) filtered += ";";
+                    filtered += command;
+                }
+                if (end == std::string::npos) break;
+                start = end + 1;
+            }
+            if ((binding.find("rlcareer_tactic ") != std::string::npos ||
+                 binding.find("rlcareer_kickoff ") != std::string::npos) && filtered != binding) {
+                saved = std::pair{binding,filtered};
+                cvarManager->removeBind(key);
+                if (!filtered.empty()) cvarManager->setBind(key,filtered);
+            }
+        }
     }
 
     void setQuickBinds(bool active) {
         if (!active && !quickBinds) return;
         const bool entering = active && !quickBinds;
         quickBinds = active;
+        suspendTacticBinds(active);
         if (entering || !active) {
+            nextQuickBindCheck = nowMs() + 500;
             quickGroup = -1;
             quickMenuUntil = tacticUntil = quickTextUntil = 0;
             lastQuickCall = lastBotCall = 0;
             quickRate = {};
+            quickPulseAt = {};
             pendingQuickCommand.reset();
             for (unsigned i = 0; i < quickKeyIndices.size(); ++i)
                 quickHeld[i] = entering && quickKeyIndices[i] > 0 && gameWrapper->IsKeyPressed(quickKeyIndices[i]);
         }
         for (unsigned i = 0; i < quickKeys.size(); ++i) {
+            if (quickKeys[i].empty()) continue;
             const auto current = cvarManager->getBindStringForKey(quickKeys[i]);
             const auto route = quickBind(i);
             if (active && (entering || current != route)) {
@@ -999,7 +1107,7 @@ private:
     }
 
     bool playedInputActive() {
-        if (!serverAddress || request.roster.size() != 5 ||
+        if (!serverAddress || request.roster.empty() || request.roster.size() % 2 == 0 ||
             request.expires <= nowMs() || !request.token.starts_with(quickSettings.session + "-") ||
             gameWrapper->IsInOnlineGame() || gameWrapper->IsInReplay() || gameWrapper->IsInFreeplay()) return false;
         auto server = gameWrapper->GetGameEventAsServer();
@@ -1010,6 +1118,7 @@ private:
     }
 
     void changeTactic(int step) {
+        if (request.ranked) return;
         auto controller = gameWrapper->GetPlayerController();
         auto local = controller ? controller.GetPRI() : PriWrapper(0);
         if (!local) return;
@@ -1038,15 +1147,27 @@ private:
         tacticUntil = nowMs() + 2400;
     }
 
+    static bool quickKickoffAvailable(ServerWrapper server) {
+        auto ball = server.GetBall();
+        if (!ball) return false;
+        // BallHasBeenHit can stay set across kickoff resets in local matches.
+        // Each new kickoff puts a stationary ball back on the center spot.
+        const auto position = ball.GetLocation();
+        const auto velocity = ball.GetVelocity();
+        return std::abs(position.X) < 18 && std::abs(position.Y) < 18 &&
+            std::abs(velocity.X) < 25 && std::abs(velocity.Y) < 25 &&
+            position.Z > 70 && position.Z < 115 && std::abs(velocity.Z) < 25;
+    }
+
     void quickDirection(unsigned direction) {
-        if (!quickBinds || !playedInputActive()) return;
+        if (!quickBinds || gameWrapper->IsPaused() || !playedInputActive()) return;
         auto server = gameWrapper->GetGameEventAsServer();
-        if (!server || server.GetPauser()) return;
+        if (!server || server.GetPauser() || quickPauseServer == server.memory_address) return;
         const auto now = nowMs();
         if (quickEnabled() && quickGroup >= 0 && quickMenuUntil >= now) {
-            const auto group = quickGroup;
+            const auto group = quickGroup == 1 || quickGroup == 4 ?
+                (quickKickoffAvailable(server) ? 1 : 4) : quickGroup;
             quickGroup = -1;
-            if (group == 1 && server.GetbBallHasBeenHit()) return;
             const auto& choice = quickSettings.choices[group * 4 + direction];
             if (choice.id.empty() || !quickRate.accept(now)) return;
             quickChat::Command command{request.token,choice.id,now + 4500,group};
@@ -1059,8 +1180,9 @@ private:
         } else {
             if (!quickEnabled()) return;
             constexpr std::array<int,4> groups{0,2,3,1};
-            const int group=groups[direction];
-            if ((group == 1 && server.GetbBallHasBeenHit()) || quickSettings.choices[group*4].id.empty()) return;
+            const int group=direction == 3 && !quickKickoffAvailable(server) ? 4 : groups[direction];
+            const auto first = quickSettings.choices.begin() + group * 4;
+            if (std::none_of(first,first + 4,[](const auto& choice) { return !choice.id.empty(); })) return;
             quickGroup = group;
             quickMenuUntil = now + 2300;
             tacticUntil = 0;
@@ -1068,16 +1190,20 @@ private:
     }
 
     void updateQuickChat(CanvasWrapper canvas) {
-        if (!hudFontReady || !quickBinds || !playedInputActive()) return;
+        if (!hudFontReady || !quickBinds || gameWrapper->IsPaused()) return;
+        const auto now = nowMs();
+        if (quickMenuUntil <= now && quickTextUntil <= now && tacticUntil <= now) return;
+        if (!playedInputActive()) return;
         auto server = gameWrapper->GetGameEventAsServer();
-        if (!server || server.GetPauser()) return;
+        if (!server || server.GetPauser() || quickPauseServer == server.memory_address) return;
         auto controller = gameWrapper->GetPlayerController();
         auto local = controller ? controller.GetPRI() : PriWrapper(0);
         if (!local) return;
-        const auto now = nowMs();
+        if (quickMenuUntil <= now) quickGroup = -1;
+        if (quickGroup == 1 || quickGroup == 4) quickGroup = quickKickoffAvailable(server) ? 1 : 4;
         const bool choosing = quickEnabled() && quickGroup >= 0 && quickMenuUntil > now;
         const bool showingCall = quickEnabled() && quickTextUntil > now;
-        const bool showingTactic = !choosing && tacticUntil > now;
+        const bool showingTactic = !quickEnabled() && !choosing && tacticUntil > now;
         if (!choosing && !showingCall && !showingTactic) return;
         const auto screen = canvas.GetSize();
         const float scale = std::min(screen.X / 1280.0f, screen.Y / 720.0f);
@@ -1089,12 +1215,25 @@ private:
             constexpr float height = 148;
             panel.surface(x, y, width, height);
             panel.box(x, y, width, 27, {19, 29, 40, 255});
-            panel.text(std::array<const char*,4>{"ORDERS","KICK-OFF","REQUESTS","SUPPORT"}[quickGroup], x + 13, y, 112, 27, 17);
+            panel.text(std::array<const char*,5>{"ORDERS","KICK-OFF","REQUESTS","SUPPORT","STRATEGIES"}[quickGroup], x + 13, y, 112, 27, 17);
             panel.text("TEAM QUICK CHAT", x + 137, y, 125, 27, 12, teamHud::muted, true);
             for (unsigned i = 0; i < 4; ++i) {
                 const float row = y + 29 + 28 * i;
-                panel.direction(i, x + 13, row + 5);
-                panel.text(quickSettings.choices[quickGroup * 4 + i].label, x + 43, row, width - 57, 25, 16);
+                const auto& key = quickKeys[(quickKeyboard ? 0 : 4) + i];
+                if (!quickKeyboard && key.starts_with("XboxTypeS_DPad_") &&
+                    key == std::array<std::string_view,4>{"XboxTypeS_DPad_Up","XboxTypeS_DPad_Left","XboxTypeS_DPad_Right","XboxTypeS_DPad_Down"}[i]) {
+                    panel.direction(i, x + 13, row + 5);
+                } else {
+                    std::string label = key.empty() ? "-" : key;
+                    if (label.starts_with("XboxTypeS_")) label.erase(0, 10);
+                    if (label.starts_with("DPad_")) label.erase(0, 5);
+                    if (label == "LeftShoulder") label = "LB/L1";
+                    if (label == "RightShoulder") label = "RB/R1";
+                    if (label == "LeftThumbStick") label = "LS/L3";
+                    if (label == "RightThumbStick") label = "RS/R3";
+                    panel.text(label, x + 13, row, 53, 25, 14);
+                }
+                panel.text(quickSettings.choices[quickGroup * 4 + i].label, x + 72, row, width - 86, 25, 16);
                 if (i != 3) panel.box(x + 43, row + 25, width - 57, 1, {48, 61, 74, 235});
             }
             panel.box(x, y + height - 3, width * (quickMenuUntil - now) / 2300, 3, panel.accent);
@@ -1121,16 +1260,62 @@ private:
         }
     }
 
+    void captureRanked(ServerWrapper server) {
+        if (!serverAddress || !server || server.memory_address != serverAddress ||
+            matchToken != request.token || rankedCaptured == matchToken || request.expires <= nowMs() ||
+            gameWrapper->IsInOnlineGame() || gameWrapper->IsInReplay() || gameWrapper->IsInFreeplay() ||
+            !server.GetbMatchEnded()) return;
+        auto controller = gameWrapper->GetPlayerController();
+        auto local = controller ? controller.GetPRI() : PriWrapper(0);
+        auto winner = server.GetMatchWinner();
+        if (!local || local.IsSpectator() || local.GetTeamNum() > 1 || !winner) return;
+        auto teams = server.GetTeams();
+        int goals[2] = {-1,-1};
+        for (int i=0; i<teams.Count(); ++i) {
+            auto team = teams.Get(i);
+            if (!team || team.GetTeamNum()>1 || team.GetbForfeit()) return;
+            goals[team.GetTeamNum()] = team.GetScore();
+        }
+        if (goals[0]<0 || goals[1]<0 || goals[0]==goals[1] ||
+            winner.GetTeamNum() != (goals[0]>goals[1]?0:1)) return;
+        const auto side = local.GetTeamNum();
+        const auto tmp = directory / "overhaul-ranked-final.tmp";
+        std::ofstream out(tmp, std::ios::trunc);
+        out << matchToken << ' ' << GetCurrentProcessId() << ' ' << nowMs() << ' '
+            << goals[side] << ' ' << goals[1-side] << '\n';
+        out.close();
+        if (out && MoveFileExW(tmp.c_str(), (directory / "overhaul-ranked-final.tsv").c_str(), MOVEFILE_REPLACE_EXISTING))
+            rankedCaptured = matchToken;
+    }
+
     void tick() {
-        capturePostmatch(gameWrapper->GetGameEventAsServer());
-        updateMusic();
+        auto server = gameWrapper->GetGameEventAsServer();
+        if (request.ranked && server && server.GetbMatchEnded()) captureRanked(server);
+        // Never time out an open menu. Recover a lost close only on an actual resume.
+        if (quickPauseServer && server) {
+            const bool paused=gameWrapper->IsPaused() || !!server.GetPauser();
+            if (quickWasPaused && !paused) quickPauseServer=0;
+            quickWasPaused=paused;
+        }
+        // A validated ranked match needs no files, roster rebuild, music or
+        // spectator work on the game thread while it remains active.
+        if (request.ranked && serverAddress && server && server.memory_address == serverAddress &&
+            !server.GetbMatchEnded() && !gameWrapper->IsInOnlineGame() &&
+            !gameWrapper->IsInFreeplay() && !gameWrapper->IsInReplay() && request.expires > nowMs()) {
+            if (!quickBinds && quickEnabled()) setQuickBinds(playedInputActive());
+            return;
+        }
         if (nowMs() >= nextRead) {
             nextRead = nowMs() + (breakPhase=="loading" ? 120 : 600);
-            request = readRequest(directory / "inventory-cameras.tsv");
+            auto input = sessionIo.read(CameraSessionIO::Cameras);
+            request = readRequest(input);
             if (!hudFontReady && !request.roster.empty()) hudFontReady = hudFont.prepare(directory / "inventory-font-bahnschrift-v1");
         }
-        auto server = gameWrapper->GetGameEventAsServer();
-        captureOvertime(server);
+        if (!request.ranked) {
+            capturePostmatch(server);
+            updateMusic();
+            captureOvertime(server);
+        }
         if (request.expires <= nowMs() || request.roster.empty() || !server ||
             gameWrapper->IsInOnlineGame() || gameWrapper->IsInReplay() || gameWrapper->IsInFreeplay() ||
             server.GetbMatchEnded()) {
@@ -1139,8 +1324,21 @@ private:
         }
         auto controller = gameWrapper->GetPlayerController();
         auto local = controller ? controller.GetPRI() : PriWrapper(0);
-        if (!local || bool(local.IsSpectator()) != (request.roster.size() == 6)) {
+        if (!local || bool(local.IsSpectator()) != (request.roster.size() % 2 == 0)) {
             if (serverAddress) restore(server);
+            return;
+        }
+
+        if (serverAddress == server.memory_address && matchToken == request.token) {
+            if (local.IsSpectator()) {
+                setReplacement(hudFontReady && cvarManager->getCvar("rlcareercameras_hud").getBoolValue());
+                updateView(controller);
+            } else {
+                if (!quickBinds && quickEnabled()) setQuickBinds(playedInputActive());
+                const bool replaceHud = hudFontReady && cvarManager->getCvar("rlcareercameras_hud").getBoolValue();
+                setNativeMatchInfo(replaceHud);
+                setReplacement(replaceHud);
+            }
             return;
         }
 
@@ -1163,9 +1361,12 @@ private:
             matchToken = request.token;
         }
         if (!local.IsSpectator()) {
-            setQuickBinds(playedInputActive());
-            setNativeMatchInfo(hudFontReady && cvarManager->getCvar("rlcareercameras_hud").getBoolValue());
-            setReplacement(hudFontReady && cvarManager->getCvar("rlcareercameras_hud").getBoolValue());
+            setQuickBinds(quickEnabled() && playedInputActive());
+            if (request.ranked) return;
+            const bool replaceHud = !request.ranked && hudFontReady &&
+                cvarManager->getCvar("rlcareercameras_hud").getBoolValue();
+            setNativeMatchInfo(replaceHud);
+            setReplacement(replaceHud);
             return;
         }
         const auto profileCount = original.size();
@@ -1212,7 +1413,7 @@ private:
     }
 
     void captureDemo(CarWrapper victim, void* params) {
-        if (!serverAddress || !victim || !cvarManager->getCvar("rlcareercameras_hud").getBoolValue()) return;
+        if (request.ranked || !serverAddress || !victim || !cvarManager->getCvar("rlcareercameras_hud").getBoolValue()) return;
         auto server = gameWrapper->GetGameEventAsServer();
         if (!server || server.memory_address != serverAddress || server.GetbMatchEnded()) return;
         auto victimPri = victim.GetPRI();
@@ -1242,6 +1443,7 @@ private:
     }
 
     void drawSpectatorHud(CanvasWrapper canvas) {
+        if (request.ranked) return;
         if (postmatch && postmatch->frame && !postmatch->hidden && !postmatch->showingTimeout) return;
         if (!hudFontReady || !serverAddress || !cvarManager->getCvar("rlcareercameras_hud").getBoolValue() ||
             gameWrapper->IsInOnlineGame() || gameWrapper->IsInReplay() || gameWrapper->IsInFreeplay()) return;
@@ -1251,7 +1453,7 @@ private:
         if (!controller) return;
         auto local = controller.GetPRI();
         auto hud = controller.GetSpectatorHud();
-        if (!local || bool(local.IsSpectator()) != (request.roster.size() == 6)) return;
+        if (!local || bool(local.IsSpectator()) != (request.roster.size() % 2 == 0)) return;
         const bool compact = !local.IsSpectator();
         if (!compact && !hud) return;
         setReplacement(true);

@@ -42,6 +42,22 @@ function installCareerExtras(engine, launch, curtain, scorebug, steamShortcut, o
   engine.talkBoostFor = formBoost;
 
   engine.applyUserResult = function recordWorkload(state, fixture, report, ...args) {
+    // beta.38 initializes games and wins, but measuredGame reads scorerIds.length
+    // after updating season stats. Repair incomplete fixtures before that first write.
+    if (fixture && !fixture.played && (!Array.isArray(fixture.scorerIds) || !Array.isArray(fixture.assistIds))) {
+      if (!Array.isArray(fixture.scorerIds)) {
+        const scorers = [];
+        for (const game of Array.isArray(fixture.games) ? fixture.games : []) {
+          const awayFirst = game?.measured && engine.userSideId(state, fixture) === fixture.awayId;
+          const sides = awayFirst ? [game?.awayScorers, game?.homeScorers] : [game?.homeScorers, game?.awayScorers];
+          for (const side of sides) if (Array.isArray(side)) scorers.push(...side);
+        }
+        fixture.scorerIds = scorers;
+      }
+      // The native engine uses -1 when no assist is recorded for a goal.
+      if (!Array.isArray(fixture.assistIds)) fixture.assistIds = [];
+      while (fixture.assistIds.length < fixture.scorerIds.length) fixture.assistIds.push(-1);
+    }
     const previous = fixture?.games?.length ?? 0;
     const result = originalResult.call(this, state, fixture, report, ...args);
     if (!result?.error && fixture?.games?.length === previous + 1 && !report?.abandoned &&
@@ -99,7 +115,42 @@ function installCareerExtras(engine, launch, curtain, scorebug, steamShortcut, o
   return 'installed';
 }
 
-function installCareerSetup(launcherPath, modVersion, visualsAvailable = true, installAudio) {
+function installDesktopShortcut(electron, window, path, launcherPath, streams=[], decoder) {
+  const handlers = electron.ipcMain?._invokeHandlers;
+  const native = handlers?.get('set-day-note');
+  if (typeof native !== 'function' || native.rlcDesktopShortcut) return;
+  let active;
+  function setDayNote(event, ...args) {
+    if(event.sender===window.webContents && args[0]?.day==='rlc-ost/v1'){
+      const id=Number(args[0].text);
+      if(!Number.isInteger(id)||!streams[id])return null;
+      active?.kill();
+      return new Promise(resolve=>{
+        active=process.getBuiltinModule('child_process').execFile(path.join(decoder,'vgmstream-cli.exe'),['-i','-p',streams[id]],
+          {cwd:decoder,windowsHide:true,encoding:'buffer',timeout:20000,maxBuffer:120*1024*1024},
+          (err,bytes)=>resolve(err?null:bytes));
+      });
+    }
+    if(event.sender===window.webContents && args[0]?.day==='rlc-music-playlist/v1')
+      return electron.shell.openExternal('https://open.spotify.com/playlist/5A7t00DC3dP7htDmFsjF2I').then(()=>({ok:true}),error=>({ok:false,error:error.message}));
+    if (event.sender !== window.webContents || args[0]?.day !== 'rlc-desktop-shortcut/v1')
+      return native.call(this,event,...args);
+    try {
+      const target = launcherPath;
+      const shortcut = path.join(electron.app.getPath('desktop'),'RLCareer Overhaul.lnk');
+      const created = electron.shell.writeShortcutLink(shortcut,'create',{
+        target,cwd:path.dirname(target),icon:target,iconIndex:0,description:'RLCareer Overhaul'
+      });
+      return {ok:created};
+    } catch (error) {
+      return {ok:false,error:error.message};
+    }
+  }
+  setDayNote.rlcDesktopShortcut = true;
+  handlers.set('set-day-note',setDayNote);
+}
+
+function installCareerSetup(launcherPath, modVersion, visualsAvailable = true, installAudio, tracks) {
   if (typeof doctorHtml !== 'function' || doctorHtml.rlcSteamInput) return;
   if (typeof setStatus === 'function' && !setStatus.rlcMatchStatus) {
     const nativeStatus = setStatus;
@@ -117,11 +168,38 @@ function installCareerSetup(launcherPath, modVersion, visualsAvailable = true, i
   const fr = () => document.documentElement.lang.toLowerCase().startsWith('fr') ||
     (typeof S !== 'undefined' && String(S?.language || S?.lang || '').toLowerCase().startsWith('fr'));
   const tr = (en, french) => fr() ? french : en;
-  const audioSettings = installAudio?.();
+  const audioSettings = installAudio?.(tracks);
   const parse = value => /^(?:steam:\/\/rungameid\/)?(\d{17,20})\/?$/i.exec(value.trim())?.[1] || '';
   const style = document.createElement('style');
   style.textContent = `
-    [data-rlc-settings-panel][hidden]{display:none!important}
+    .doc-page .rlc-settings-tabs{display:flex;flex-wrap:wrap;gap:4px}
+    .doc-page [data-rlc-settings-panel].rlc-options:not([hidden]){display:flex!important;flex-direction:column;gap:14px;min-width:0}
+    .doc-page .rlc-options > :is(.doc-platform,.doc-card,.doc-section){width:100%;margin:0!important;box-sizing:border-box;min-width:0;flex:none}
+    .doc-page .rlc-options > .doc-section{background:var(--panel);border:1px solid var(--rule);padding:16px;border-radius:8px}
+    .rlc-music-controls,.rlc-music-controls label{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+    .rlc-music-controls{margin-top:12px;justify-content:space-between}
+    .rlc-music-controls select{max-width:100%;flex:1;min-width:12rem}
+    [data-rlc-settings-panel][hidden],.rlc-cheat-grid [hidden],.rlc-cheat-grid label:has([hidden]){display:none!important}
+    .doc-page .rlc-cheat-card{display:block;padding:clamp(14px,2vw,24px);background:var(--panel);border:1px solid var(--rule);border-radius:8px}
+    .rlc-cheat-toggle{display:flex;align-items:center;gap:14px;cursor:pointer}
+    .rlc-cheat-toggle input{accent-color:var(--accent);width:20px;height:20px;flex:none}
+    .rlc-cheat-toggle small{display:block;margin-top:5px;opacity:.8}
+    .rlc-cheat-layout{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:24px;align-items:start}
+    .rlc-cheat-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;min-width:0}
+    .rlc-cheat-actions h3{grid-column:1/-1;margin:10px 0 2px;font-size:12px;letter-spacing:.09em;text-transform:uppercase}
+    .rlc-cheat-actions button{background:var(--navy-2,#242f40);border:1px solid var(--rule);border-radius:6px;min-height:54px;padding:9px;color:inherit;text-align:left;cursor:pointer;font:inherit;font-weight:600;overflow-wrap:anywhere}
+    .rlc-cheat-actions button:hover,.rlc-cheat-actions button:focus-visible{border-color:var(--accent)}
+    .rlc-cheat-actions button[aria-pressed=true]{background:var(--accent);color:var(--accent-ink,#fff)}
+    .rlc-cheat-grid{display:grid;gap:14px;min-width:0;background:var(--navy-2,#242f40);border-radius:8px;padding:18px}
+    .rlc-cheat-grid h3{font-size:20px;margin:0}
+    .rlc-cheat-grid select[data-cheat-choice]{height:auto;padding:5px}
+    .rlc-cheat-grid option{padding:6px}
+    .rlc-cheat-grid output{font-variant-numeric:tabular-nums;font-weight:600}
+    @media(max-width:850px){.rlc-cheat-layout{grid-template-columns:minmax(0,1fr);gap:14px}.rlc-cheat-actions button{font-size:13px;padding:6px;min-height:42px}}
+    .rlc-cheat-grid label{display:grid;gap:7px;min-width:0;font-size:13px;font-weight:600;overflow-wrap:anywhere}
+    .rlc-cheat-grid :is(input,select,button){box-sizing:border-box;width:100%;min-width:0;max-width:100%;height:42px}
+    .rlc-cheat-grid :is(input,select){padding-inline:10px;font-size:15px}
+    .rlc-cheat-card [role=status]:not(:empty){display:block;margin-top:14px;padding:10px 12px;border-left:3px solid var(--accent);background:var(--navy-2);overflow-wrap:anywhere}
     #rlc-steam-setup .rlc-steam-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem}
     #rlc-steam-setup .rlc-steam-steps{padding-inline-start:1.35rem;display:grid;gap:.6rem}
     #rlc-steam-setup .rlc-steam-fields{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}
@@ -134,6 +212,9 @@ function installCareerSetup(launcherPath, modVersion, visualsAvailable = true, i
     #rlc-steam-setup .rlc-steam-url:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
     #rlc-steam-setup .rlc-steam-fields{align-items:flex-end}
     #rlc-steam-setup .rlc-steam-status{min-height:1.3em;margin-top:.45rem}
+    .rlc-mode-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:12px 0}
+    .rlc-mode-grid label{display:grid;gap:6px;min-width:0;font-weight:700}
+    .rlc-mode-grid select{width:100%;min-width:0;background:var(--panel-2);color:var(--text);border:1px solid var(--rule);border-radius:6px;padding:8px;font:inherit}
     #rlc-steam-setup code{overflow-wrap:anywhere}
     #rlc-steam-setup details{margin:.65rem 0}
     #rlc-steam-setup summary{cursor:pointer}
@@ -147,6 +228,121 @@ function installCareerSetup(launcherPath, modVersion, visualsAvailable = true, i
   `;
   document.head.append(style);
 
+  document.addEventListener('change', event => {
+    if (event.target.id === 'rlc-match-overlay')
+      localStorage.setItem('rlc-match-overlay', event.target.value === 'hub' ? 'hub' : 'overhaul');
+  }, true);
+
+  const cheatCatalog=new WeakMap();
+  function showCheatValue(panel){
+    const c=S.career, me=c.players?.find(p=>p.id===c.userPlayerId);
+    const kind=panel.querySelector('[data-cheat-kind]').value;
+    const choice=panel.querySelector('[data-cheat-choice]');
+    const selected=!choice.hidden&&choice.value?JSON.parse(choice.value):{};
+    const value=({credits:c.rlcInventory?.shopCredits??0,money:c.wallet?.balance,
+      budget:c.teams?.find(t=>t.id===c.userTeamId)?.budget,rating:me?.rating,morale:me?.morale,
+      trust:c.trust,followers:me?.followers??0,mmr:c.rlcRanked?.players?.[me?.id]?.[selected.mode],
+      skill:(Array.isArray(me?.rlcAttributes)?me.rlcAttributes:me?.rlcAttributes?.values)?.[selected.index]})[kind];
+    const out=panel.querySelector('[data-cheat-current]');
+    out.hidden=!Number.isFinite(value);
+    out.textContent=out.hidden?'':tr('Current value','Valeur actuelle')+' · '+value.toLocaleString();
+  }
+  document.addEventListener('click',event=>{
+    const action=event.target.closest?.('[data-cheat-action]');
+    if(!action||action.disabled)return;
+    const panel=action.closest('[data-cheat-panel]'),kind=panel.querySelector('[data-cheat-kind]');
+    if(kind.disabled)return;
+    kind.value=action.dataset.cheatAction;
+    kind.dispatchEvent(new Event('change',{bubbles:true}));
+  });
+  function filterCheats(panel){
+    const choices=panel.querySelector('[data-cheat-choice]');
+    const search=panel.querySelector('[data-cheat-search]').value.trim().toLowerCase();
+    const list=cheatCatalog.get(panel)||[];
+    choices.replaceChildren(...list.filter(([label])=>label.toLowerCase().includes(search)).slice(0,200)
+      .map(([label,fields])=>new Option(label,JSON.stringify(fields))));
+    choices.size=Math.max(2,Math.min(6,choices.options.length));
+    if(choices.options.length)choices.selectedIndex=0;
+    showCheatValue(panel);
+    panel.querySelector('[data-cheat-apply]').disabled=!choices.options.length;
+    panel.querySelector('[role=status]').textContent=choices.options.length?'':tr('No result. Open Rocket League for native titles.','Aucun résultat. Lance Rocket League pour les titres natifs.');
+  }
+  document.addEventListener('input',event=>{
+    if(event.target.matches?.('[data-cheat-search]'))filterCheats(event.target.closest('[data-cheat-panel]'));
+  });
+  document.addEventListener('change',async event=>{
+    if(event.target.matches?.('[data-cheat-toggle]')){
+      const toggle=event.target,save=S.saveId,enabled=toggle.checked;
+      toggle.disabled=true;
+      try{
+        const result=await window.hub.setDayNote({day:'rlc-inventory/v1',text:JSON.stringify({type:'cheat-toggle',enabled})});
+        if(save!==S.saveId)return;
+        if(!result?.ok||result.career?.rlcCheats!==enabled)throw Error();
+        S={...S,...result};
+        render();
+      }catch{
+        toggle.checked=!enabled;
+        toggle.disabled=false;
+        toggle.closest('section').querySelector('[role=status]').textContent=tr('Unavailable for this career','Indisponible dans cette carrière');
+      }
+      return;
+    }
+    if(event.target.matches?.('[data-cheat-choice]'))return showCheatValue(event.target.closest('[data-cheat-panel]'));
+    if(!event.target.matches?.('[data-cheat-kind]'))return;
+    const panel=event.target.closest('[data-cheat-panel]'),kind=event.target.value;
+    const input=panel.querySelector('[data-cheat-value]'),button=panel.querySelector('[data-cheat-apply]');
+    const select=panel.querySelector('[data-cheat-choice]'),search=panel.querySelector('[data-cheat-search]');
+    const heading=panel.querySelector('[data-cheat-heading]');
+    for(const action of panel.querySelectorAll('[data-cheat-action]')){
+      const active=action.dataset.cheatAction===kind;
+      action.setAttribute('aria-pressed',String(active));
+      if(active)heading.textContent=action.textContent;
+    }
+    const range=({rating:[40,99,90],skill:[0,100,95],mmr:[0,4000,1500],morale:[0,100,100],trust:[0,100,100],item:[1,99,1],drop:[1,99,1]})[kind];
+    [input.min,input.max,input.value]=range||[1,100000000,1000];
+    input.hidden=kind==='title';
+    const setting=['rating','skill','mmr','morale','trust'].includes(kind);
+    panel.querySelector('[data-cheat-amount]').textContent=setting?tr('New value','Nouvelle valeur')+' ('+input.min+' – '+input.max+')':
+      range?tr('Quantity (1 – 99)','Quantité (1 – 99)'):tr('Amount to add','Montant à ajouter');
+    panel.querySelector('[data-cheat-target]').textContent=kind==='mmr'?tr('Playlist','Mode'):kind==='skill'?tr('Attribute','Attribut'):heading.textContent;
+    button.textContent=kind==='title'?tr('Grant and equip','Obtenir et équiper'):setting?tr('Set','Définir'):tr('Add','Ajouter');
+    panel.querySelector('[role=status]').textContent='';
+    search.hidden=select.hidden=true;search.value='';button.disabled=false;
+    showCheatValue(panel);
+    if(!['mmr','skill','item','drop','title'].includes(kind))return;
+    button.disabled=true;
+    try{
+      const data=kind==='mmr'||kind==='skill'?{}:await window.hub.setDayNote({day:'rlc-inventory/v1',text:'{"type":"cheat-list"}'});
+      if(!panel.isConnected||kind!==event.target.value)return;
+      const list=kind==='mmr'?[1,2,3].map(mode=>[mode+'v'+mode,{mode}]):
+        kind==='skill'?[tr('Attack','Attaque'),tr('Defense','Défense'),tr('Mechanics','Mécaniques'),tr('Passing','Passes'),'Bumps',tr('Game sense','Lecture du jeu'),tr('Ball control','Contrôle de balle'),'Communication'].map((name,index)=>[name,{index}]):
+        kind==='item'?data.cheatItems.map(([slot,id,name])=>[name+' · '+slot+' #'+id,{slot,id}]):
+        kind==='title'?data.cheatTitles.map(t=>[t.display+' · '+t.id,{title:t.id}]):data.cheatDrops.map(d=>[d.label,{id:d.id}]);
+      cheatCatalog.set(panel,list);
+      search.hidden=kind!=='item'&&kind!=='title';select.hidden=false;
+      filterCheats(panel);
+    }catch{if(kind===event.target.value)panel.querySelector('[role=status]').textContent=tr('Unavailable','Indisponible')}
+  });
+  document.addEventListener('click',async event=>{
+    const button=event.target.closest?.('[data-cheat-apply]');
+    if(!button||button.disabled)return;
+    const panel=button.closest('[data-cheat-panel]'),save=S.saveId;
+    const kind=panel.querySelector('[data-cheat-kind]'),choice=panel.querySelector('[data-cheat-choice]');
+    const input=panel.querySelector('[data-cheat-value]'),status=panel.querySelector('[role=status]');
+    if(!input.hidden&&(!input.value||!input.reportValidity()))return;
+    const payload={type:'cheat',kind:kind.value,amount:Number(input.value),...(!choice.hidden?JSON.parse(choice.value):{})};
+    const search=panel.querySelector('[data-cheat-search]');
+    kind.disabled=button.disabled=choice.disabled=search.disabled=input.disabled=true;
+    try{
+      const result=await window.hub.setDayNote({day:'rlc-inventory/v1',text:JSON.stringify(payload)});
+      if(save!==S.saveId)return;
+      if(!result?.ok||!result.career)throw Error();
+      S={...S,...result};
+      showCheatValue(panel);
+      status.textContent=tr('Saved','Enregistré')+' · '+(choice.hidden?panel.querySelector('[data-cheat-heading]').textContent:choice.selectedOptions[0].text)+(input.hidden?'':' · '+payload.amount);
+    }catch{status.textContent=tr('Unavailable for this career','Indisponible dans cette carrière')}
+    finally{kind.disabled=button.disabled=choice.disabled=search.disabled=input.disabled=false}
+  });
   let setupSection = "general";
   function renderSetup(...args) {
     const id = parse(localStorage.getItem(key) || '');
@@ -166,6 +362,57 @@ function installCareerSetup(launcherPath, modVersion, visualsAvailable = true, i
         ? tr('Applies to the Hub. Agency keeps its original layout in Player Career.', 'S’applique au Hub. L’Agence conserve sa disposition d’origine en Carrière joueur.')
         : tr('The launcher is using the original visuals for this session.', 'Le lanceur force les visuels d’origine pour cette session.')}</p>
     </section>`;
+    const originalOverlay = localStorage.getItem('rlc-match-overlay') === 'hub';
+    const matchOverlay = `<section class="doc-platform"><div class="rlc-visual-setting">
+      <label class="doc-platform-k" for="rlc-match-overlay">${tr('In-match overlay','Overlay en match')}</label>
+      <select id="rlc-match-overlay">
+        <option value="overhaul"${originalOverlay ? '' : ' selected'}>Overhaul</option>
+        <option value="hub"${originalOverlay ? ' selected' : ''}>${tr('Original Hub','Hub d’origine')}</option>
+      </select></div><p class="doc-intro">${tr('Applies from the next career match.','S’applique à partir du prochain match de carrière.')}</p></section>`;
+    const career = typeof S!=='undefined' ? S?.career : null;
+    const locked=career?.pendingMatch!=null || !!career?.liveGame;
+    const cheats=career?.rlcCheats===true?`<section class="doc-card rlc-cheat-card" data-cheat-panel>
+      <div class="rlc-cheat-layout">
+      <div class="rlc-cheat-actions">${[
+          ['credits',tr('Credits','Crédits')],['money',tr('Personal funds','Argent personnel')],['budget',tr('Club budget','Budget du club')],
+          ['rating',tr('Overall rating','Note générale')],['skill',tr('Individual attributes','Attributs individuels')],['mmr','MMR'],['morale',tr('Morale','Moral')],['trust',tr('Coach trust','Confiance du coach')],
+          ['followers',tr('Y followers','Abonnés Y')],['item',tr('Item','Objet')],['drop','Drop'],['title',tr('Tournament title','Titre de tournoi')]
+        ].map(([id,label],i)=>(i===0?'<h3>Finances</h3>':i===3?'<h3>'+tr('Career','Carrière')+'</h3>':i===9?'<h3>Garage</h3>':'')+
+          '<button type="button" data-cheat-action="'+id+'" aria-pressed="'+(i===0)+'" '+(locked?'disabled':'')+'>'+label+'</button>').join('')}</div>
+      <div class="rlc-cheat-grid">
+        <h3 data-cheat-heading>${tr('Credits','Crédits')}</h3>
+        <input type="hidden" data-cheat-kind value="credits" ${locked?'disabled':''}>
+        <output data-cheat-current>${tr('Current balance','Solde actuel')} · ${Number(career.rlcInventory?.shopCredits||0).toLocaleString()}</output>
+        <label>${tr('Search','Recherche')}<input type="search" data-cheat-search hidden placeholder="${tr('Name or ID','Nom ou identifiant')}"></label>
+        <label><span data-cheat-target></span><select data-cheat-choice hidden></select></label>
+        <label><span data-cheat-amount>${tr('Amount to add','Montant à ajouter')}</span><input type="number" data-cheat-value min="1" max="100000000" value="1000"></label>
+        <button type="button" class="btn primary" data-cheat-apply ${locked?'disabled':''}>${tr('Add','Ajouter')}</button>
+        <small role="status">${locked?tr('Finish the match first','Termine le match en cours'):''}</small>
+      </div></div></section>`:'';
+    const modeSettings=career && window.__rlcFilstaMenus && S.difficulties?.length ? `<section class="doc-platform" data-mode-settings>
+      <div class="doc-platform-k">${tr('Bot difficulty by mode','Difficulté des bots par mode')}</div>
+      <div class="rlc-mode-grid">${[1,2,3].map(n=>{
+        const current=career.rlcModeDifficulty?.[n]||'';
+        return `<label>${n}v${n}<select data-mode-level="${n}" ${locked?'disabled':''}>
+          <option value="">${tr('Use general difficulty','Difficulté générale')}</option>
+          ${S.difficulties.map(d=>`<option value="${esc(d.id)}" ${current===d.id?'selected':''}>${esc(d.name)}</option>`).join('')}
+        </select></label>`;
+      }).join('')}</div>
+      <small role="status">${locked?tr('Finish the match to change difficulty.','Termine le match pour changer la difficulté.'):tr('Saved automatically for this career. Applies next match.','Enregistrement automatique pour cette carrière. Applicable au prochain match.')}</small></section>` : '';
+    const format=career?.u64 ? 64 : career?.tierB ? 32 : career?.rlcTournamentFormat || 16;
+    const plan=career?.rlcRegionalPlan;
+    const upgrade = career?.calendar==='rlcs' && window.__rlcFilstaMenus ? `<section class="doc-platform">
+      <div class="doc-platform-k">${tr('Regional Open entries','Équipes par Open régional')}</div>
+      <p>${tr('Next split. Clubs outside the field keep their contracts.','Au prochain split. Les clubs hors sélection conservent leurs contrats.')}</p>
+      ${plan ? `<p>${plan.deferred?tr('Deferred','Reporté')+' · ':''}S${plan.season} · Split ${plan.split}</p>` : career.rlcTournamentUpgrade ? `<p>${career.rlcTournamentUpgrade.size||64} · ${tr('Next season','Saison prochaine')}</p>` : ''}
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:10px;margin:12px 0">
+      ${career.regions.filter(r=>!r.id.endsWith('_b')&&/^[a-z0-9_-]+$/i.test(r.id)).map(r=>{
+        const current=career.rlcRegionalSizes?.[r.id]??format;
+        const chosen=plan?.sizes[r.id]??current;
+        return `<label>${r.id.toUpperCase()} · ${current} → <select data-rlc-region-size="${r.id}">${[16,32,64].map(n=>`<option ${n===chosen?'selected':''}>${n}</option>`).join('')}</select></label>`;
+      }).join('')}</div>
+      <button type="button" class="btn sm primary" data-rlc-upgrade-format ${career.pendingMatch!=null?'disabled':''}>${tr('Save for next split','Enregistrer pour le prochain split')}</button>
+      ${plan?`<button type="button" class="btn sm" data-rlc-upgrade-format="cancel">${tr('Cancel changes','Annuler les changements')}</button>`:''}</section>` : '';
     const configured = id
       ? tr('Shortcut stored', 'Raccourci enregistré') : tr('Off', 'Désactivé');
     const content = `<section class="doc-platform" id="rlc-steam-setup">
@@ -204,27 +451,47 @@ function installCareerSetup(launcherPath, modVersion, visualsAvailable = true, i
     const page = template.content.querySelector('.doc-page');
     if (page) {
       const panel = document.createElement('div');
-      panel.className = 'ptabs';
-      panel.innerHTML = ['general','overhaul'].map(section => {
-        const active = section === setupSection;
-        return '<button type="button" class="ptab'+(active?' active':'')+'" data-rlc-settings="'+section+
-          '" aria-pressed="'+active+'">'+(section === 'general' ? tr('General','Général') : 'RLCareer Overhaul')+'</button>';
-      }).join('');
-      const general = document.createElement('div');
-      general.dataset.rlcSettingsPanel='general';
-      general.hidden=setupSection!=='general';
-      general.append(...page.childNodes);
-      const mod = document.createElement('section');
-      mod.dataset.rlcSettingsPanel='overhaul';
-      mod.hidden=setupSection!=='overhaul';
-      mod.innerHTML=appearance+(audioSettings?.(tr) || '')+content;
+      panel.className='ptabs rlc-settings-tabs';
+      const native=Array.from(page.querySelectorAll('.doc-card > .card-b > .doc-section'));
+      const pages=new Map();
+      function tab(key,title,html,sections=[]){
+        const body=document.createElement('div');
+        body.className='rlc-options';
+        body.dataset.rlcSettingsPanel=key;
+        body.innerHTML=html;
+        body.append(...sections);
+        if(body.children.length)pages.set(key,{title,body});
+        return body;
+      }
+      const extras=document.createElement('template');
+      extras.innerHTML=window.rlcModifierPanel?.()||'';
+      const [presentation,careerOptions]=extras.content.children;
+      tab('general',tr('Interface','Interface'),appearance+(window.rlcScalePanel?.()||'')+(presentation?.outerHTML||''),native.slice(0,1));
+      tab('career',tr('Career & matches','Carrière et matchs'),matchOverlay+(career?'<section class="doc-card"><label class="card-b" style="display:flex;gap:12px;padding:16px"><input type="checkbox" id="rlc-tech-pauses" '+(career.rlcTechPauses===false?'':'checked')+'>'+tr('Technical pauses · this save only','Pauses techniques · cette sauvegarde')+'</label></section>':'')+modeSettings+upgrade+(careerOptions?.outerHTML||''));
+      if(career)tab('cheats','Cheats',`<section class="doc-card rlc-cheat-card"><label class="rlc-cheat-toggle">
+        <input type="checkbox" data-cheat-toggle ${career.rlcCheats===true?'checked':''} ${locked?'disabled':''}>
+        <span><strong>${tr('Enable cheats for this save','Activer les cheats pour cette sauvegarde')}</strong>
+        <small>${tr('Changes are saved immediately and remain when cheats are turned off.','Les changements sont enregistrés immédiatement et conservés après désactivation.')}</small></span></label>
+        <small role="status">${locked?tr('Finish the match first','Termine le match en cours'):''}</small></section>`+cheats);
+      tab('ai',tr('Local AI','IA locale'),window.rlcLocalAiPanel?.(tr)||'');
+      tab('audio',tr('Audio','Audio'),(window.rlcMusicPanel?.(tr)||'')+(audioSettings?.(tr)||''));
+      tab('game',tr('Game & controls','Jeu et contrôles'),content,native.slice(1,2));
+      tab('system',tr('Connections','Connexions'),'<section class="doc-card"><div class="card-h">'+tr('Launcher','Lanceur')+'</div><div class="card-b"><button class="btn sm" type="button" data-rlc-desktop-shortcut>'+tr('Create desktop shortcut','Créer un raccourci sur le bureau')+'</button> <span role="status"></span></div></section>',native.slice(3,4));
+      const mod=tab('support',tr('Help & updates','Aide et mises à jour'),'',native.filter((_,i)=>i===2||i>=4));
+      for(const body of page.querySelectorAll('.doc-card > .card-b')){
+        if(!body.children.length && !body.textContent.trim())body.parentElement.remove();
+      }
+      mod.append(...page.querySelectorAll(':scope > :not(.setup-nav)'));
+      if(!pages.has('support'))pages.set('support',{title:tr('Help','Aide'),body:mod});
+      if(!pages.has(setupSection))setupSection='general';
+      for(const [key,{title,body}] of pages){
+        const active=key===setupSection;
+        body.hidden=!active;
+        panel.insertAdjacentHTML('beforeend','<button type="button" class="ptab'+(active?' active':'')+'" data-rlc-settings="'+key+'" aria-pressed="'+active+'">'+title+'</button>');
+      }
       const heading=document.createElement('h2');
       heading.textContent=tr('Settings','Paramètres');
-      page.append(heading,panel,general,mod);
-      const diagnostics = general.querySelector('.doc-card > .card-h');
-      if (diagnostics?.firstChild?.nodeType === 3) {
-        diagnostics.firstChild.textContent = tr('Diagnostics & community bots','Diagnostics et bots communautaires');
-      }
+      page.append(heading,panel,...Array.from(pages.values(),item=>item.body));
       const signature = document.createElement('footer');
       signature.className = 'rlc-setup-signature';
       signature.textContent = 'RLCareer Overhaul · Ettyg99';
@@ -259,16 +526,21 @@ function installCareerSetup(launcherPath, modVersion, visualsAvailable = true, i
       .rlc-changelog-grid p{margin:0;color:var(--text-dim)}
     `;
     const groups = [
-      [tr('Hub and themes','Hub et thèmes'), tr('Choose Dark, Light, Colorful or the original Hub appearance. Overhaul layouts update Home, Squad, Season, Transfers and Office.', 'Choisissez Sombre, Clair, Coloré ou l’interface d’origine. La refonte couvre l’accueil, l’effectif, la saison, les transferts et le bureau.')],
-      [tr('Continue and simulate','Reprise et simulation'), tr('Resume your latest save from the main menu. Use Simulate Until from Advance and review the results in a dedicated recap.', 'Reprenez la dernière sauvegarde depuis le menu principal. Utilisez Simuler jusqu’à depuis le panneau d’avancement et retrouvez les résultats dans un récapitulatif dédié.')],
-      [tr('Career Item Shop','Boutique de carrière'), tr('Browse rotating offers, painted variants, bundles and drops using career credits. Open supported drops in Reward Items. Case opening is still experimental.', 'Parcourez les offres tournantes, les variantes peintes, les lots et les caisses avec les crédits de carrière. Ouvrez les caisses compatibles depuis Reward Items. L’ouverture reste expérimentale.')],
-      [tr('Honours and match stats','Palmarès et statistiques'), tr('Review goals, assists, saves, shots, accuracy, demos and score for players across the league, including simulated matches.', 'Consultez les buts, passes, arrêts, tirs, la précision, les démos et le score des joueurs de toute la ligue, matchs simulés compris.')],
-      [tr('Match improvements','Améliorations en match'), tr('Quick Chat accepts faster D-pad inputs. Technical pauses are less frequent and full game restarts have been corrected.', 'Le chat rapide accepte des entrées directionnelles plus rapprochées. Les pauses techniques sont moins fréquentes et le redémarrage complet des manches a été corrigé.')],
-      [tr('Player Career','Carrière Joueur'), tr('Player Career has support for personal shop funds, Quick Chat and retained training sessions. Compatibility is still being tested. Manager Career remains the primary mode.', 'La carrière Joueur prend en charge les fonds personnels pour la boutique, le chat rapide et le maintien de la session en entraînement. Sa compatibilité est encore en cours de validation. La carrière Manager reste le mode principal.')]
+      [tr("Career Ranked","Classé de carrière"),tr("Play or simulate 1v1, 2v2 and 3v3. Each queue tracks placements, MMR and history across four-month seasons.","Joue ou simule en 1v1, 2v2 et 3v3. Chaque file suit les placements, le MMR et les résultats sur des saisons de quatre mois.")],
+      [tr("Friends and parties","Amis et groupes"),tr("Find recent opponents, manage requests and invite career friends from Rocket League. Party cars use career presets.","Retrouve tes adversaires récents, gère les demandes et invite tes amis depuis Rocket League. Les voitures du groupe utilisent les préréglages de carrière.")],
+      [tr("Opens and World Editor","Opens et éditeur de monde"),tr("Set 16, 32 or 64 entries per region. Edit player ratings, create clubs and choose difficulty by playlist.","Choisis 16, 32 ou 64 équipes par région. Modifie les notes, crée des clubs et règle la difficulté par mode.")],
+      [tr("Player and Manager","Joueur et Manager"),tr("Play as a pro or create a player. Manage your role with the coach or make recruitment and budget decisions as a manager.","Incarne un pro ou crée ton joueur. Négocie ta place avec le coach ou gère les recrutements et le budget en mode Manager.")],
+      [tr("Career Events","Événements de carrière"),tr("Follow trials, duos, transfer rumors and unexpected events. Eight reputation scores track how your decisions are perceived.","Suis les essais, les duos, les rumeurs de transfert et les imprévus. Huit dimensions de réputation reflètent tes décisions.")],
+      [tr("Y and local AI","Y et IA locale"),tr("Talk to players and staff, follow creators and see rivalries develop. Choose one of three optional local models in Settings.","Échange avec les joueurs et le staff, suis les créateurs et vois évoluer les rivalités. Trois modèles locaux sont proposés dans les paramètres.")],
+      [tr("Interviews and News","Interviews et actualités"),tr("Simulation pauses for interviews. Write or choose an answer, face a follow-up and see your promises revisited after later results.","La simulation s’arrête pour les interviews. Écris ou sélectionne une réponse. Le journaliste peut rebondir et tes promesses peuvent refaire surface.")],
+      [tr("Strategies and Quick Chat","Stratégies et chat rapide"),tr("Draw kickoff and in-game plans. Bots initiate calls and react to orders, passes and changing roles.","Dessine tes plans d’engagement et de jeu. Les bots prennent des initiatives et réagissent aux ordres, aux passes et aux changements de rôle.")],
+      [tr("Garage and rewards","Garage et récompenses"),tr("Equip purchased bodies, collect club kits and seasonal titles, open expanded drops and track credit receipts.","Équipe tes carrosseries achetées, récupère les tenues et titres, ouvre des drops enrichis et suis les crédits reçus.")],
+      [tr("Career Wiki and Honours","Wiki et palmarès"),tr("Explore linked profiles, playoff brackets, standings and player statistics. Ranked games stay separate from club honours.","Explore les profils, les tableaux de playoffs, les classements et les statistiques. Le classé reste séparé du palmarès des clubs.")],
+      [tr("Settings and session","Paramètres et session"),tr("Enable Cheats per save, customize local assets or use Sim the Rest in eligible matches. The launcher checks session readiness before play.","Active les cheats par sauvegarde, personnalise les médias ou simule la fin des matchs compatibles. Le lanceur vérifie la session avant de jouer.")]
     ];
     const changelog = () => '<details class="rlc-changelog"><summary><strong class="rlc-changelog-label">' +
         'Changelog</strong><small>v' + String(modVersion || '') + '</small></summary>' +
-        '<div class="rlc-changelog-body"><p>' + tr('Changes since public v0.10.57.', 'Nouveautés depuis la version publique v0.10.57.') +
+        '<div class="rlc-changelog-body"><p>' + tr('Changes since public v0.11.16.', 'Nouveautés depuis la version publique v0.11.16.') +
         '</p><div class="rlc-changelog-grid">' + groups.map(([title,body]) =>
           '<section><strong class="rlc-changelog-subtitle" role="heading" aria-level="3">'+title+'</strong><p>'+body+'</p></section>').join('')+'</div></div></details>';
     function mountChangelog() {
@@ -316,6 +588,38 @@ function installCareerSetup(launcherPath, modVersion, visualsAvailable = true, i
     save(panel, panel.querySelector('#rlc-epic-steam-shortcut').value);
   });
   document.addEventListener('change', async event => {
+    if(event.target.matches?.('[data-mode-level]')){
+      const el=event.target, panel=el.closest('[data-mode-settings]'), saveId=S.saveId;
+      const inputs=[...panel.querySelectorAll('[data-mode-level]')];
+      const levels=Object.fromEntries(inputs.map(input=>[input.dataset.modeLevel,input.value]));
+      const previous=S.career.rlcModeDifficulty?.[el.dataset.modeLevel]||'';
+      const note=panel.querySelector('[role=status]');
+      inputs.forEach(input=>input.disabled=true);
+      note.textContent=tr('Saving…','Enregistrement…');
+      try{
+        const reply=await window.hub.setDayNote({day:'rlc-mode-difficulty/v1',text:JSON.stringify(levels)});
+        if(saveId!==S.saveId)return;
+        if(!reply?.ok || !reply.career)throw Error();
+        S={...S,...reply};
+        note.textContent=tr('Saved for the next match.','Enregistré pour le prochain match.');
+      }catch{
+        el.value=previous;
+        note.textContent=tr('Could not save difficulty.','Impossible d’enregistrer la difficulté.');
+      }finally{inputs.forEach(input=>input.disabled=false);}
+      return;
+    }
+    if(event.target.id==='rlc-tech-pauses'){
+      const box=event.target,save=S.saveId;
+      box.disabled=true;
+      try{
+        const reply=await window.hub.setDayNote({day:'rlc-tech/v1',text:box.checked?'on':'off'});
+        if(save!==S.saveId)return;
+        if(!reply?.ok)throw Error();
+        S={...S,...reply};
+      }catch{box.checked=!box.checked;showToast(tr('Could not save','Échec de sauvegarde'),'error')}
+      finally{box.disabled=false}
+      return;
+    }
     if (event.target?.matches?.('[data-rlc-visual-style]')) {
       if (visualsAvailable && ['hub','overhaul','light','colorful'].includes(event.target.value)) {
         localStorage.setItem(visualKey,event.target.value);
@@ -332,12 +636,47 @@ function installCareerSetup(launcherPath, modVersion, visualsAvailable = true, i
       const url = /^URL\s*=\s*(.+)$/im.exec(content)?.[1] || '';
       save(panel, url);
     } catch {
-      status(panel, tr('Could not read the shortcut.', 'Impossible de lire le raccourci.'));
+      status(panel, 'Could not read the shortcut.');
     } finally {
       event.target.value = '';
     }
   });
   document.addEventListener('click', async event => {
+    const upgrade = event.target.closest?.('[data-rlc-upgrade-format]');
+    if (upgrade) {
+      if(upgrade.disabled) return;
+      const cancel=upgrade.dataset.rlcUpgradeFormat==='cancel';
+      const c=S.career;
+      const target=JSON.stringify(Object.fromEntries([...upgrade.closest('section').querySelectorAll('[data-rlc-region-size]')].map(el=>{
+        const id=el.dataset.rlcRegionSize;
+        return [id,cancel?(c.rlcRegionalSizes?.[id]??(c.u64?64:c.tierB?32:16)):Number(el.value)];
+      })));
+      const save = S.saveId;
+      upgrade.disabled = true;
+      try {
+        const reply = await window.hub.setDayNote({day:'rlc-regional-sizes/v1',text:target});
+        if (S.saveId!==save) return;
+        if (!reply?.ok || !reply.career) throw new Error('The format change could not be saved.');
+        S = {...S,...reply};
+        render();
+      } catch {
+        if (S.saveId===save) showToast(tr('Could not schedule the format change.','Impossible de programmer le changement de format.'),'error');
+      } finally { upgrade.disabled = false; }
+      return;
+    }
+    const shortcut=event.target.closest?.('[data-rlc-desktop-shortcut]');
+    if (shortcut) {
+      const status=shortcut.nextElementSibling;
+      shortcut.disabled=true;
+      try {
+        const reply=await window.hub.setDayNote({day:'rlc-desktop-shortcut/v1',text:''});
+        if (!reply?.ok) throw new Error(reply?.error || '');
+        status.textContent=tr('Shortcut created.','Raccourci créé.');
+      } catch (error) {
+        status.textContent=error.message || tr('Could not create the shortcut.','Impossible de créer le raccourci.');
+      } finally { shortcut.disabled=false; }
+      return;
+    }
     const settings=event.target.closest?.('[data-rlc-settings]');
     if (settings) {
       setupSection=settings.dataset.rlcSettings;
@@ -375,4 +714,4 @@ function installCareerSetup(launcherPath, modVersion, visualsAvailable = true, i
   if (document.querySelector('.doc-page') && typeof render === 'function') render();
 }
 
-module.exports = { installCareerExtras, installCareerSetup };
+module.exports = { installCareerExtras, installCareerSetup, installDesktopShortcut };

@@ -17,12 +17,17 @@ function installInventoryUi(sessionTest = false, showInventoryTab = false) {
   let page = 0;
   let error = '';
   let sessionRunning = false;
+  let warming = false;
+  let startupFixtureId;
   const number = value => Number(value || 0).toLocaleString(S?.lang || 'en');
   const money = value => '$' + number(value);
   const french = () => S?.lang?.split('-')[0] === 'fr';
   const t = (en, fr) => french() ? fr : en;
+  const sessionAction = () => warming ? 'starting' : sessionRunning ? 'switch' : 'start';
+  const sessionLabel = () => warming ? t('Starting Rocket League','Démarrage de Rocket League') :
+    sessionRunning ? t('Switch to Rocket League','Passer à Rocket League') : t('Start Rocket League','Démarrer Rocket League');
   const names = {
-    boost: ['Boost', 'Boost'], decal: ['Decal', 'Sticker'], wheels: ['Wheels', 'Roues'], trail: ['Trail', 'Traînée'],
+    body: ['Body','Carrosserie'], boost: ['Boost', 'Boost'], decal: ['Decal', 'Sticker'], wheels: ['Wheels', 'Roues'], trail: ['Trail', 'Traînée'],
     goal: ['Goal explosion', 'Explosion de but'], topper: ['Topper', 'Chapeau'], antenna: ['Antenna', 'Antenne'],
     finish: ['Paint finish', 'Finition'], accent: ['Accent finish', 'Finition secondaire'], engine: ['Engine audio', 'Son moteur'],
     anthem: ['Anthem', 'Hymne']
@@ -34,8 +39,20 @@ function installInventoryUi(sessionTest = false, showInventoryTab = false) {
   const personal = () => (typeof isPlayerMode === 'function' && isPlayerMode()) || S?.career?.mode === 'player';
   const availableFunds = () => personal() ? S?.career?.wallet?.balance ?? S?.player?.shop?.balance ?? null :
     S?.career?.teams?.find(team => team.id === S.career.userTeamId)?.budget ?? null;
-  const bucket = key => catalog?.slots?.[catalog.order?.find(item => item.key === key)?.list] || [];
-  const itemName = (key, id) => bucket(key).find(row => row[0] === id)?.[1] || '';
+  const bucket = key => catalog?.slots?.[key==='body'?'body':catalog.order?.find(item => item.key === key)?.list] || [];
+  const catalogNames = new WeakMap();
+  const itemName = (key, id) => {
+    const list = bucket(key);
+    if (!list.length) return '';
+    let names = catalogNames.get(list);
+    if (!names || names.length !== list.length) {
+      const byId = new Map();
+      for (const [product,name] of list) if (!byId.has(product)) byId.set(product,name);
+      names = { length:list.length, byId };
+      catalogNames.set(list,names);
+    }
+    return names.byId.get(id) || '';
+  };
   const carName = id => catalog?.slots?.body?.find(row => row[0] === id)?.[1] || '';
   const label = (en, fr) => esc(t(en, fr));
   const thumbs = new Map();
@@ -105,13 +122,13 @@ function installInventoryUi(sessionTest = false, showInventoryTab = false) {
       const result = await window.hub.setDayNote({ day: 'rlc-inventory/v1', text: JSON.stringify(payload) });
       if (key !== profileKey()) return false;
       if (!result?.ok) {
-        error = (french() && result?.inventoryFrench) || result?.error || t('Inventory unavailable.', 'Inventaire indisponible.');
+        error = result?.error || 'Inventory unavailable.';
         return false;
       }
       S = result;
       return true;
     } catch {
-      error = t('Inventory unavailable.', 'Inventaire indisponible.');
+      error = 'Inventory unavailable.';
       return false;
     } finally {
       pending = false;
@@ -135,11 +152,16 @@ function installInventoryUi(sessionTest = false, showInventoryTab = false) {
           result = fallback?.inventoryCatalogue;
         }
         if (!usable(result)) throw new Error('No cosmetic catalog');
+        if(!result.slots?.body?.length){
+          const fallback=await window.hub.setDayNote({day:'rlc-inventory/v1',text:'{"type":"catalogue"}'}).catch(()=>null);
+          const bodies=fallback?.inventoryCatalogue?.slots?.body;
+          if(Array.isArray(bodies))result={...result,slots:{...result.slots,body:bodies}};
+        }
         catalog = result;
       }
       if (key === profileKey() && await request({ type: 'open' })) loadedKey = key;
     } catch {
-      error = t('The item catalogue could not be loaded.', 'Le catalogue n’a pas pu être chargé.');
+      error = 'The item catalogue could not be loaded.';
     } finally {
       loading = false;
       if (showInventoryTab && tab === 'inventory') render();
@@ -196,8 +218,8 @@ function installInventoryUi(sessionTest = false, showInventoryTab = false) {
     const ownedView = pane === 'owned';
     const term = search.trim().toLowerCase();
     const slots = slot === 'all' ? Object.keys(names) : [slot];
-    const favorite = (key, id) => !!data.favorites?.[key + ':' + id];
-    const matching = slots.flatMap(key => bucket(key).filter(([id, name]) => (!ownedView || data.owned[key + ':' + id]) &&
+    const favorite = (key, id) => !!data.favorites?.[(key==='body'?'loot':key) + ':' + id];
+    const matching = slots.filter(key=>key!=='body').flatMap(key => bucket(key).filter(([id, name]) => (!ownedView || data.owned[key + ':' + id]) &&
       (!term || String(name ?? '').toLowerCase().includes(term) || (key === 'boost' && id === 32 && 'alpha boost gold rush'.includes(term))))
       .map(item => [key, ...item]))
       .sort((a, b) => Number(favorite(b[0], b[1])) - Number(favorite(a[0], a[1])));
@@ -207,7 +229,8 @@ function installInventoryUi(sessionTest = false, showInventoryTab = false) {
         const id = Number(product);
         const paint = Number(color) || 0;
         if (!data.owned[key] || (term && !name.toLowerCase().includes(term))) continue;
-        if (paint && Object.hasOwn(names, category) && (slot === 'all' || slot === category)) {
+        if(category==='loot' && (slot==='body'||slot==='all') && carName(id))matching.push(['body',id,name,0,paint]);
+        else if (paint && Object.hasOwn(names, category) && (slot === 'all' || slot === category)) {
           const item = bucket(category).find(entry => entry[0] === id);
           matching.push([category, id, name, item?.[2], paint]);
         } else if (category === 'loot' && slot === 'all') matching.push(['loot', id, name, 0, paint]);
@@ -220,14 +243,14 @@ function installInventoryUi(sessionTest = false, showInventoryTab = false) {
     const balance = availableFunds();
     return '<form class="inv-shop-controls" data-inv-form="search"><label>' + label('Slot', 'Emplacement') +
       '<select data-inv-control="slot">' + (ownedView ? '<option value="all">' + label('All slots', 'Tous les emplacements') + '</option>' : '') +
-      Object.keys(names).map(key => '<option value="' + key + '"' +
+      Object.keys(names).filter(key=>ownedView||key!=='body').map(key => '<option value="' + key + '"' +
         (key === slot ? ' selected' : '') + '>' + esc(slotLabel(key)) + '</option>').join('') +
       '</select></label><label>' + label('Search cosmetics', 'Chercher un cosmétique') +
       '<input name="search" type="search" maxlength="64" value="' + esc(search) + '"></label>' +
       '<button class="btn ghost sm inv-btn" type="submit">' + label('Search', 'Rechercher') + '</button>' +
       '</form><div class="inv-grid">' +
       rows.map(([key, id, name, restrictedBody, paint = 0]) => {
-        const owned = data.owned[key + ':' + id + (paint ? ':' + paint : '')];
+        const owned = data.owned[(key==='body'?'loot':key) + ':' + id + (paint ? ':' + paint : '')];
         const quantity = ownedView && Number.isSafeInteger(owned) && owned > 1 ? ' · ×' + owned : '';
         if (key === 'loot') return '<article class="inv-item"><div class="inv-thumb"><img data-inv-thumb="' + id +
           '" width="62" height="54" alt="" hidden></div><small>' + label('Owned', 'Possédé') + esc(quantity) +
@@ -322,15 +345,42 @@ function installInventoryUi(sessionTest = false, showInventoryTab = false) {
       }
       return false;
     };
-    const garageRows = () => {
+    const garageRows = (socialOnly = false) => {
       const inventory = current();
       if (!inventory) return [];
-      const rows = [['case', inventory.sessionCaseReward ? 'Opened: ' + inventory.sessionCaseReward : 'Open test case',
-        inventory.sessionCaseReward ? '1' : '0']];
-      inventory.presets.forEach((entry, index) => rows.push(['preset', entry.name, index === inventory.active ? '1' : '0']));
+      const rows = [];
+      if (!socialOnly) {
+        rows.push(['case', inventory.sessionCaseReward ? 'Opened: ' + inventory.sessionCaseReward : 'Open test case',
+          inventory.sessionCaseReward ? '1' : '0']);
+        inventory.presets.forEach((entry, index) => rows.push(['preset', entry.name, index === inventory.active ? '1' : '0']));
+      }
+      const pro=S.career.rlcPro;
+      const player=S.career.players?.find(p=>p.id===S.career.userPlayerId);
+      const alias=String(pro?.name||player?.name||S.career.managerName||'').replace(/[\t\r\n]/g,' ').trim();
+      if(alias)rows.push(['career-pro',alias,S.career.userPlayerId]);
+      const friends = inventory.social?.friends || [];
+      const code = id => Number.isSafeInteger(id) && Math.abs(id) < 1000000000 ? id + 1000000000 : null;
       for (const entry of inventory.social?.requests || [])
-        if (entry.status === 'pending') rows.push(['friend-request', entry.name, entry.id, entry.revision || 0]);
-      if (inventory.social?.friends?.some(entry => entry.id === 'zen')) rows.push(['career-friend', 'Zen', 'zen']);
+        if (entry.status === 'pending' && (!pro || (entry.rankedId!==S.career.userPlayerId && entry.name?.toLowerCase()!==pro.name.toLowerCase()))) rows.push(['friend-request', entry.name, entry.id,
+          entry.revision || 0, ...(entry.id === 'zen' && !entry.nativeNotified ? [] : [entry.id === 'zen' ? '' : entry.date || '']),
+          ...(entry.nativeNotified ? ['1'] : [])]);
+      for (const notice of inventory.social?.notices || []) {
+        if (notice.kind !== 'friend-request' && Date.now() - notice.at < 45000) rows.push(['career-notice', notice.name, notice.kind, notice.id, notice.at]);
+      }
+      for (const entry of friends) {
+        const key = entry.id === 'zen' ? 0 : code(entry.id);
+        const rankedId = entry.rankedId ?? entry.id;
+        if (key !== null) rows.push(['career-friend', entry.name, entry.id, key, rankedId,
+          Number(inventory.social.party?.includes(rankedId) || false),
+          Number(inventory.social.partyRequests?.includes(rankedId) || false)]);
+      }
+      for (const entry of S.career.rlcRanked?.recent || []) {
+        if (friends.some(friend => friend.id === entry.id || (friend.id === 'zen' && /^zen$/i.test(entry.name)))) continue;
+        const key = /^zen$/i.test(entry.name) ? 0 : code(entry.id);
+        if (key !== null) rows.push(['career-recent', entry.name, entry.id, key]);
+      }
+      if (socialOnly) return rows;
+      for(const grant of inventory.grantNotices||[])rows.push(['career-notice',grant.label,'grant',grant.number,grant.at]);
       for (const entry of inventory.testContainers || []) {
         if (entry.quantity > 0) rows.push(['open-container', entry.label, '0', entry.id, entry.hash ?? 0,
           inventory.containerLootAvailable?.includes(entry.id) ? '1' : '0']);
@@ -353,7 +403,12 @@ function installInventoryUi(sessionTest = false, showInventoryTab = false) {
       }
       for (const [key, name] of Object.entries(inventory.extraLoot || {})) {
         const count = inventory.owned[key];
-        if (count && key.startsWith('loot:')) rows.push(['loot', name, '0', key, '0',
+        if(count && key.startsWith('loot:') && bucket('body').length && itemName('body',Number(key.split(':')[1]))){
+          const [,id,paint]=key.split(':');
+          const car=preset().items.body;
+          rows.push(['equip',name,car?.id===Number(id)&&(car.paint||0)===Number(paint||0)?'1':'0',
+            'body:'+key.slice(5),inventory.favorites?.[key]?'1':'0',Number.isSafeInteger(count)?count:1]);
+        } else if (count && key.startsWith('loot:')) rows.push(['loot', name, '0', key, '0',
           Number.isSafeInteger(count) ? count : 1]);
       }
       for (const receipt of inventory.purchaseReceipts || []) {
@@ -378,34 +433,92 @@ function installInventoryUi(sessionTest = false, showInventoryTab = false) {
     };
     let exportedRows = [];
     let exportedProfile;
+    let lastExport, exportRevision = 0;
     window.__rlcCareerGarage = {
       drillRunning: () => typeof S?.drills?.running === 'boolean' ? S.drills.running : null,
-      async snapshot() {
-        const day = Math.floor(Date.now() / 86400000);
-        if (S?.career && (loadedKey !== profileKey() || (current()?.shop?.day != null && current().shop.day !== day)) &&
+      async snapshot(ack) {
+        const day = Math.floor((Date.parse(S?.career?.currentDate)||0) / 86400000);
+        if (S?.career && (loadedKey !== profileKey() || current()?.refreshGrants || (current()?.shop?.day != null && current().shop.day !== day)) &&
             !loading && !pending) await fetchInventory(profileKey());
-        exportedRows = S?.career?.pendingMatch == null ? garageRows() : [];
+        const fixture = S?.career?.pendingMatch;
+        // The temporary startup fixture is never played or recorded.
+        exportedRows = garageRows(fixture != null && fixture !== startupFixtureId);
         exportedProfile = profileKey();
-        return exportedRows.map((row) => {
+        const result = exportedRows.map((row) => {
           const [type, name, selected, key, nativeId, color, glow] = row;
-          if (['shop-buy', 'shop-tab', 'shop-credits', 'receipt', 'friend-request'].includes(type)) return row;
+          // Native treats nonzero expiries as wall-clock timestamps. Keep the
+          // career expiry in exportedRows for dispatch and engine validation.
+          if(type==='shop-buy'&&row[9]){
+            const remaining=Math.max(1,Math.min(2,Math.round(row[9]/86400)-day));
+            return [...row.map((v,i)=>i===9?0:v),remaining];
+          }
+          if (['shop-buy', 'shop-tab', 'shop-credits', 'receipt', 'friend-request', 'career-friend', 'career-recent', 'career-notice'].includes(type)) return row;
           return (
           type === 'title' ? [type, name, selected, nativeId, color, glow, key] :
               ['equip', 'loot'].includes(type) ? [type, name, selected, key, nativeId, color] :
               type === 'open-container' || type === 'crate-reveal' ? [type, name, selected, key, nativeId, color] :
                 [type, name, selected]);
         });
+        if (ack === undefined) return result;
+        const contents = JSON.stringify(result);
+        if (ack === exportRevision && contents === lastExport) return null;
+        lastExport = contents;
+        return {revision:++exportRevision, rows:result};
       },
       async dispatch(action, index, argument) {
         if (S?.career?.pendingMatch != null) return 'Finish the current match first.';
         if (exportedProfile !== profileKey()) return 'Choose the action again.';
         const rows = garageRows();
+        if(action==='grant-seen'){
+          const match=row=>row[0]==='career-notice'&&row[2]==='grant'&&row[3]===index&&String(row[4])===argument;
+          if(!rows.some(match)||!exportedRows.some(match))return '';
+          return await request({type:action,number:index,at:Number(argument)})?'':'busy';
+        }
+        if (['accept-friend','decline-friend','friend-seen'].includes(action) && typeof argument === 'string') {
+          const matches = row => row[0] === 'friend-request' && [row[2],row[4] || '',row[3]].join(':') === argument;
+          const row = rows.find(matches);
+          if (!row || !exportedRows.some(matches)) return 'This request is no longer pending.';
+          if (action === 'friend-seen' && row[5] === '1') return '';
+          return await request({ type:action, id:row[2] }) ? '' : error || 'The request could not be updated.';
+        }
+        if (['invite-party','remove-party','accept-party','decline-party'].includes(action)) {
+          const matches = row => row[0] === 'career-friend' && row[3] === index;
+          const row = rows.find(matches);
+          if (!row || !Number.isSafeInteger(row[4]) ||
+              !exportedRows.some(entry => matches(entry) && entry[4] === row[4])) return 'Choose the friend again.';
+          return await request({ type:action, id:row[4] }) ? '' : error || 'The group could not be updated.';
+        }
+        if (action === 'invite-recent') {
+          const match = row => row[0] === 'career-recent' && row[3] === index;
+          const row = rows.find(match);
+          if (!row || !exportedRows.some(entry => match(entry) && entry[2] === row[2])) return 'Choose the player again.';
+          return await request({ type:action, id:row[2] }) ? '' : error || 'Could not add this player.';
+        }
         if (action === 'title-key') {
           if (typeof argument !== 'string' || !exportedRows.some(row => row[0] === 'title' && row[3] === argument) ||
               !rows.some(row => row[0] === 'title' && row[3] === argument)) return 'Choose the action again.';
           return await request({ type:'title', key:argument }) ? '' : error || 'Career inventory rejected this request.';
         }
         const getOffer = entries => entries.find(entry => entry[0] === 'shop-buy' && entry[6] === index);
+        if (action === 'open-purchased-drop') {
+          const receipt = entry => entry[0] === 'receipt' && entry[3] === index && entry[4] === argument;
+          if (!Number.isSafeInteger(argument) || !rows.some(receipt) || !exportedRows.some(receipt))
+            return 'Choose the drop receipt again.';
+          return await request({ type:action, number:index, id:argument })
+            ? '' : error || 'Career inventory rejected this request.';
+        }
+        if (action === 'receipt-number') {
+          const receipt = row => row[0] === 'receipt' && row[3] === index;
+          if (!rows.some(receipt)) return '';
+          if (!exportedRows.some(receipt)) return 'Choose the action again.';
+          return await request({ type:'ack-purchase', number:index }) ? '' : error || 'Career inventory rejected this request.';
+        }
+        if (action === 'receipt-crate') {
+          if (!rows.some(row => row[0] === 'crate-reveal' && row[3] === index)) return '';
+          if (!exportedRows.some(row => row[0] === 'crate-reveal' && row[3] === index))
+            return 'Choose the action again.';
+          return await request({ type:'ack-purchase', number:index }) ? '' : error || 'Career inventory rejected this request.';
+        }
         const getReceipt = entries => entries.find(entry => entry[0] === 'receipt' &&
           (argument === true ? entry[6] === index : entry[3] === index) && entry[6] > 0);
         if (action === 'receipt-batch' && argument === true) {
@@ -419,7 +532,7 @@ function installInventoryUi(sessionTest = false, showInventoryTab = false) {
         const exported = action === 'shop-buy' ? getOffer(exportedRows) :
           action === 'receipt-batch' ? getReceipt(exportedRows) : exportedRows[index];
         const type = action === 'accept-friend' || action === 'decline-friend' ? 'friend-request' :
-          action === 'favorite' ? 'equip' : action === 'open-container-native' ? 'open-container' :
+          ['favorite','unequip'].includes(action) ? 'equip' : action === 'open-container-native' ? 'open-container' :
           action === 'equip-receipt' || action === 'receipt-batch' ? 'receipt' : action;
         if (!row || !exported || JSON.stringify(row) !== JSON.stringify(exported) ||
             row[0] !== type || (action === 'case' && row[2] === '1') ||
@@ -442,9 +555,9 @@ function installInventoryUi(sessionTest = false, showInventoryTab = false) {
         if (action === 'equip-receipt') payload.number = row[3];
         if (action === 'preset') payload.index = index - 1;
         if (action === 'title') payload.key = row[3];
-        if (action === 'equip' || action === 'favorite') {
+        if (['equip','unequip','favorite'].includes(action)) {
           const [slot, id, paint] = row[3].split(':');
-          payload = { type: 'equip', slot, id: Number(id), ...(paint ? { paint: Number(paint) } : {}) };
+          payload = { type: action, slot, id: Number(id), ...(paint ? { paint: Number(paint) } : {}) };
           if (action === 'favorite') payload = { ...payload, type: 'favorite', enabled: argument === true };
         }
         return await request(payload) ? '' : error || 'Career inventory rejected this request.';
@@ -455,9 +568,9 @@ function installInventoryUi(sessionTest = false, showInventoryTab = false) {
   const originalTop = topbarHtml;
   topbarHtml = function inventoryTopbar(...args) {
     const html = originalTop.apply(this, args);
-    const session = sessionTest ? '<div class="rlc-session-anchor"><button type="button" data-rlc-session="' + (sessionRunning ? 'switch' : 'start') +
-      '" class="btn primary sm rlc-session-launch">' + (sessionRunning ? label('Switch to Rocket League', 'Passer à Rocket League') :
-      label('Start Rocket League', 'Démarrer Rocket League')) + '</button></div>' : '';
+    const session = sessionTest ? '<div class="rlc-session-anchor"><button type="button" data-rlc-session="' + sessionAction() +
+      '" class="btn primary sm rlc-session-launch"' + (warming ? ' disabled aria-busy="true"' : '') + '>' +
+      esc(sessionLabel()) + '</button></div>' : '';
     if (!showInventoryTab) return session + html;
     return session + html.replace(/<button\b[^>]*data-action="tab"[^>]*data-tab="inbox"/, match =>
       '<button type="button" class="' + (tab === 'inventory' ? 'active' : '') + '" data-action="tab" data-tab="inventory">' +
@@ -518,7 +631,7 @@ function installInventoryUi(sessionTest = false, showInventoryTab = false) {
     if (action === 'pane') {
       pane = key; page = 0; search = ''; error = '';
       if (pane === 'owned') slot = 'all';
-      if (pane === 'shop' && slot === 'all') slot = 'boost';
+      if (pane === 'shop' && (slot === 'all'||slot==='body')) slot = 'boost';
       render();
     }
     else if (action === 'side') { side = key; render(); }
@@ -616,62 +729,54 @@ function installInventoryUi(sessionTest = false, showInventoryTab = false) {
   `;
   document.head.appendChild(style);
   if (sessionTest) {
-    let warming = false;
     window.__rlcSetRocketLeagueRunning = running => {
       sessionRunning = !!running;
       const button = document.querySelector?.('.rlc-session-launch');
       if (button) {
-        button.dataset.rlcSession = sessionRunning ? 'switch' : 'start';
-        button.textContent = sessionRunning ? t('Switch to Rocket League', 'Passer à Rocket League') :
-          t('Start Rocket League', 'Démarrer Rocket League');
+        button.disabled = warming;
+        button.setAttribute('aria-busy', String(warming));
+        button.dataset.rlcSession = sessionAction();
+        button.textContent = sessionLabel();
       }
+      return sessionRunning;
     };
-    if (typeof matchScreenHtml === 'function') {
-      const nativeMatchScreen = matchScreenHtml;
-      matchScreenHtml = function careerLaunchScreen(...args) {
-        if (!warming) return nativeMatchScreen.apply(this, args);
-        const status = S?.matchStatus || {};
-        const failed = status.phase === 'error';
-        const progress = typeof loadBarHtml === 'function' ? loadBarHtml(status, failed) : '';
-        return '<div class="match-lock"><div class="ml-card">' +
-          '<div class="ml-badge">' + label('Loading', 'Chargement') + '</div>' +
-          '<h1 class="ml-title">' + label('Starting Rocket League', 'Démarrage de Rocket League') + '</h1>' +
-          '<div class="ml-kicker">' + label('Career session', 'Session de carrière') + '</div>' +
-          progress + '<div class="ml-phase"><span class="pulse"></span><span>' +
-          (failed ? esc(status.msg || '') : label('Preparing Rocket League, BakkesMod and RLBot.',
-            'Préparation de Rocket League, BakkesMod et RLBot.')) + '</span></div></div></div>';
-      };
-    }
+    const nativeRender = render;
+    render = Object.assign(function (...args) {
+      const state = S;
+      if (!startupFixtureId || state?.career?.pendingMatch !== startupFixtureId) return nativeRender.apply(this,args);
+      S = { ...state, career:{ ...state.career,pendingMatch:null }, matchStatus:null };
+      try { return nativeRender.apply(this,args); } finally { S = state; }
+    },nativeRender);
     const sessionRequest = payload => window.hub.setDayNote({
       day: 'rlc-session/v1', text: typeof payload === 'string' ? payload : JSON.stringify(payload)
     });
     document.addEventListener('click', async event => {
       const action = event.target.closest?.('[data-rlc-session]')?.dataset.rlcSession;
-      if (action === 'switch') {
+      if (action === 'switch' && !warming) {
         void sessionRequest('switch').catch(() => {});
         return;
       }
       if (action !== 'start' || warming || !S?.career || S.career.pendingMatch != null) return;
-      const fixture = typeof nextFixture === 'function' ? nextFixture() : null;
       const saveId = S.saveId;
-      if (!saveId || !Number.isSafeInteger(fixture?.id)) {
-        window.alert(t('Load a saved career with a playable fixture to prepare Rocket League.',
-          'Charge une carrière sauvegardée avec une série à venir pour préparer Rocket League.'));
+      if (!saveId) {
+        window.__rlcHubError?.('Save your career before starting Rocket League.');
         return;
       }
       warming = true;
+      window.__rlcSetRocketLeagueRunning(sessionRunning);
       let id;
       let failure;
       try {
-        const prepared = await sessionRequest({ type: 'prepare', saveId, fixtureId: fixture.id });
+        const prepared = await sessionRequest({ type: 'prepare', saveId });
         if (!prepared?.warmupId) throw new Error(prepared?.warmupError || 'Rocket League could not be prepared.');
         id = prepared.warmupId;
+        startupFixtureId = prepared.fixtureId;
         let launchError;
         void window.hub.playMatch(prepared.fixtureId, false).catch(error => { launchError = error; });
-        const deadline = Date.now() + 90000;
-        while (Date.now() < deadline) {
+        for (;;) {
           const status = await sessionRequest({ type: 'status', id });
-          if (status?.warmupFinished) break;
+          if (typeof status?.warmupFinished!=='boolean') throw new Error('The Hub lost the Rocket League startup session. Retry Start Rocket League.');
+          if (status.warmupFinished) break;
           if (launchError) throw launchError;
           await new Promise(resolve => setTimeout(resolve, 300));
         }
@@ -682,14 +787,17 @@ function installInventoryUi(sessionTest = false, showInventoryTab = false) {
           if (id) {
             const result = await sessionRequest({ type: 'finish', id });
             failure ||= result?.warmupError;
+            if (typeof result?.sessionRunning === 'boolean') sessionRunning = result.sessionRunning;
             S = await window.hub.getState();
+            warming = false;
             if (S?.career && S.career.pendingMatch == null) S.matchStatus = null;
             render();
             if (S?.career && S.career.pendingMatch == null && typeof setStatus === 'function') setStatus(null);
           }
         } catch (error) { failure ||= error.message; }
         warming = false;
-        if (failure) window.alert(failure);
+        window.__rlcSetRocketLeagueRunning(sessionRunning);
+        if (failure) window.__rlcHubError?.(failure,'Starting Rocket League');
       }
     });
   }

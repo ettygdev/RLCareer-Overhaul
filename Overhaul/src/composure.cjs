@@ -234,7 +234,10 @@ function installComposure(engine, talk, staff) {
           state.pendingMatch != null || !Number.isFinite(today)) return {ok:false};
       const stats = player.rlcAttributes;
       if (!stats || stats.values?.length !== 8) return {ok:false};
+      // Potential limits overall development. Specialists can already exceed it in one skill.
       const maximum = state.realism >= 1 ? Math.min(99,(player.potential || player.rating)+1) : 99;
+      if (!Array.isArray(stats.values) || !stats.values.every(Number.isFinite) ||
+          (maximum<99 && Math.round(stats.values.reduce((sum,v)=>sum+v,0)/8)>=maximum)) return {ok:false};
       const recent = (player.rlcDrillDays || []).filter(d => d > today - 7);
       if (recent.length + indices.length > 3) return {ok:false};
       const fraction = stats.values.map((_,index)=>player.rlcDrillFraction?.[index] ??
@@ -242,15 +245,16 @@ function installComposure(engine, talk, staff) {
       const values = [...stats.values];
       for (const index of indices) {
         const current = values[index] + fraction[index];
-        if (current >= maximum) return {ok:false};
-        const next = Math.min(maximum, current + .08 * Math.exp(-(current - 60)/16));
+        if (!Number.isFinite(current) || current >= 99) return {ok:false};
+        const next = Math.min(99, current + .08 * Math.exp(-(current - 60)/16));
         values[index] = Math.floor(next);
         fraction[index] = next - values[index];
       }
-      player.rlcDrillFraction = fraction;
-      stats.values = values;
       const mean = values.reduce((sum,v)=>sum+v,0)/8;
       const overall = Math.round(mean);
+      if (overall>Math.ceil(maximum)) return {ok:false};
+      player.rlcDrillFraction = fraction;
+      stats.values = values;
       stats.offsets = values.map(v=>v-mean);
       if (player.rating !== overall) player.ratingExact = overall;
       stats.rating = player.rating = overall;

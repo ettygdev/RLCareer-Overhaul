@@ -614,16 +614,16 @@ class AerialPass(NamedTuple):
 
 def aerial_pass_plan(packet, ball, team):
     now = getattr(packet.match_info, "seconds_elapsed", -1)
-    if now < 0 or not 96 < ball.location.z < 720:
+    if now < 0 or not 96 < ball.location.z < 1050:
         return None
     living = [(i, car) for i, car in enumerate(packet.players)
               if car.demolished_timeout <= 0 and hasattr(car, "latest_touch")]
     allies = [(i, car) for i, car in living if car.team == team]
-    if len(allies) < 3:
+    if len(allies) < 2:
         return None
     passer_index, passer = max(living, key=lambda item: (touch_id(item[1]), -item[0]))
     touched = touch_id(passer)
-    if not (passer.team == team and passer.is_bot and touched >= 0 and 0 <= now - touched <= .70):
+    if not (passer.team == team and passer.is_bot and touched >= 0 and 0 <= now - touched <= .82):
         return None
     origin = vector(ball.location)
     attack = 1 if team == 0 else -1
@@ -632,38 +632,45 @@ def aerial_pass_plan(packet, ball, team):
     gap = math.hypot(*offset)
     front, _, _ = basis(passer.physics.rotation)
     rivals = [car for _, car in living if car.team != team]
-    if not (92 < gap < 315 and attack * origin[1] > -2650 and dot(front, unit(offset)) > .60
+    if not (92 < gap < 365 and attack * origin[1] > -2650 and dot(front, unit(offset)) > .60
             and math.hypot(*sub(vector(ball.velocity), vector(passer.physics.velocity))) < 930
             and all(math.hypot(*sub(vector(enemy.physics.location), origin)) > 520 for enemy in rivals)):
         return None
     choices = []
     for index, receiver in allies:
-        if index == passer_index or not receiver.is_bot or receiver.boost < 28:
+        if index == passer_index:
             continue
         pos = vector(receiver.physics.location)
         speed = vector(receiver.physics.velocity)
-        if receiver.air_state == AirState.OnGround and pos[2] < 80:
+        if receiver.air_state == AirState.OnGround and receiver.is_bot and receiver.boost >= 28 and pos[2] < 80:
             arrival = .69
             height = 390
-        elif receiver.air_state == AirState.InAir and 170 < pos[2] < 720:
-            arrival = .55
-            height = min(760, max(290, pos[2] + speed[2] * .26))
+        elif receiver.air_state == AirState.InAir and 150 < pos[2] < 950:
+            arrival = max(.32, min(.68, math.dist(pos, origin) / 2100))
+            if not receiver.is_bot and (attack * speed[1] < 180 or math.hypot(*speed[:2]) < 420):
+                continue
+            height = min(980, max(240, pos[2] + speed[2] * arrival * .52))
         else:
             continue
-        target = (pos[0] + speed[0] * arrival * .52,
-                  pos[1] + speed[1] * arrival * .52 + 140 * attack, height)
+        lead = arrival * (.52 if receiver.is_bot else .83)
+        target = (pos[0] + speed[0] * lead,
+                  pos[1] + speed[1] * lead + (140 * attack if receiver.is_bot else 0), height)
         lane = sub(target, origin)
         distance = math.hypot(*lane)
         route = unit(lane)
-        if (not 950 < attack * lane[1] < 2410 or not 1020 < distance < 2600
-                or abs(target[0]) > 3080 or attack * target[1] > 4260 or dot(front, route) < .67):
+        if (not 420 < attack * lane[1] < 2450 or not 740 < distance < 2650
+                or abs(target[0]) > 3080 or attack * target[1] > 4600 or dot(front, route) < .55):
             continue
         yaw = receiver.physics.rotation.yaw
-        if dot((math.cos(yaw), math.sin(yaw), 0), unit((lane[0], lane[1], 0))) < .25:
+        if receiver.air_state == AirState.OnGround and dot((math.cos(yaw), math.sin(yaw), 0), unit((lane[0], lane[1], 0))) < .25:
             continue
-        if not any(i not in (index, passer_index) and attack * car.physics.location.y < attack * origin[1] - 450
-                   for i, car in allies):
-            continue
+        covered = any(i not in (index, passer_index) and attack * car.physics.location.y < attack * origin[1] - 450
+                      for i, car in allies)
+        if not covered:
+            # In doubles take the risk only deep in attack, without a defender near the first touch.
+            if len(allies) != 2 or attack * origin[1] < 1600 or any(
+                    math.dist(vector(enemy.physics.location), origin) < 850 for enemy in rivals):
+                continue
         clearance = 1100
         for enemy in rivals:
             enemy_offset = sub(vector(enemy.physics.location), origin)
@@ -963,11 +970,11 @@ class AdvancedMoves:
             xy = add(vector(ally.physics.location), scale(vector(ally.physics.velocity), .25))
             lane = sub(xy, origin)
             length = math.hypot(*lane)
-            if ally.air_state != AirState.OnGround or not (700 < length < 1800 and attack * lane[1] > 330):
+            if ally.air_state != AirState.OnGround or not (630 < length < 2050 and attack * lane[1] > 175):
                 continue
             direction = unit(lane)
             if all(math.hypot(*sub(sub(vector(enemy.physics.location), origin),
-                                   scale(direction, min(length, max(0, dot(sub(vector(enemy.physics.location), origin), direction)))))) > 550
+                                   scale(direction, min(length, max(0, dot(sub(vector(enemy.physics.location), origin), direction)))))) > 440
                    for enemy in opponents):
                 return xy
         return None

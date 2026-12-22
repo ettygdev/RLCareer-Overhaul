@@ -88,8 +88,8 @@ assert.ok(note('release:3').ok);
 zen.rating=99;
 assert.equal(e.playerView(state,zen).rlcSkills.flat().reduce((sum,value)=>sum+value,0),99*16);
 assert.ok(e.setDayNote(state,'native','note').native);
-const worldRules={nameKey:name=>name.toLowerCase(), checkWorld:input=>({world:structuredClone(input),errors:[]}),
-  applyWorld:()=>({})};
+const worldRules={baseIndex:()=>({players:new Map(),freeAgents:new Map()}),nameKey:name=>name.toLowerCase(), checkWorld:input=>({world:structuredClone(input),errors:[]}),
+  applyWorld:base=>base};
 const worldEngine={generateLeague:()=>({players:[{name:'Test',rating:75}]})};
 installWorldAttributes(worldRules,worldEngine);
 const world=worldRules.checkWorld({players:[{id:'c1',name:'Test',rating:40,rlcAttributes:[90,80,81,70,66,85,87,80]}]});
